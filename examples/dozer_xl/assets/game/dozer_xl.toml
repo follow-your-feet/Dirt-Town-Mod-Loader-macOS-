@@ -10,6 +10,7 @@ step = "dozer_xl_step.luau"
 [tune]
 hold_gain = { value = 10, min = 0, max = 50 }
 hold_release = { value = 0.1, min = 0, max = 1 }
+cross_gain = { value = 10, min = 0, max = 50 }
 
 [[body]]
 name = "chassis"

@@ -1,7 +1,8 @@
 -- Dozer XL's step, as the dozer's own: Float and Hold grade shut each other off, and working the lift,
 -- the angle or the pitch lets both go (the tilt keeps them). Hold grade keeps the cutting edge at its
--- height by asking the lift ram.
+-- height by asking the lift ram, and level across by asking the tilt ram while the tilt lever rests.
 local lift = machine.ram("lift_ram")
+local tilt = machine.ram("tilt_ram")
 local hold = machine.grade("hold")
 local was_float, was_hold = false, false
 
@@ -25,5 +26,9 @@ function step(dt)
 		lift:float()
 	elseif held then
 		lift:ask(math.clamp(hold:error() * tune.hold_gain, -1, 1))
+		-- ponytail: same sign as the lift (positive lowers the left end); flip if the blade tilts the wrong way
+		if math.abs(machine.lever("tilt")) <= r then
+			tilt:ask(math.clamp(hold:cross_error() * tune.cross_gain, -1, 1))
+		end
 	end
 end
