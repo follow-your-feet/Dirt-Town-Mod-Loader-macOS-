@@ -16,10 +16,14 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.4.0"
+#define ML_VERSION "0.5.0"
 
 // A mod's start function: ML_MOD_START(const char *dir) { ... }
 #define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start
+// Optional: told when the player switches the mod off and on again in the game (MAC MODS). While it is off the
+// loader skips its site step and frame functions; anything else it set going (a hook, an event monitor) it stops
+// here. ML_MOD_SWITCHED(int on) { ... }
+#define ML_MOD_SWITCHED __attribute__((visibility("default"))) void ml_mod_switched
 
 // Writes a line to macloader.log.
 void ml_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

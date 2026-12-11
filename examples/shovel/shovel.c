@@ -203,6 +203,10 @@ static void step(uintptr_t site) {
     }
 }
 
+ML_MOD_SWITCHED(int on) {
+    if (!on) shovel_on = 0;   // put away: its click monitor then lets every click through
+}
+
 ML_MOD_START(const char *dir) {
     snprintf(shovel_dir, sizeof shovel_dir, "%s", dir);
     g_slide = ml_slide();

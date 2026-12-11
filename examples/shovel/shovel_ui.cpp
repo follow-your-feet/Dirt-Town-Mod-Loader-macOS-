@@ -222,9 +222,10 @@ static void hud(void) {
     dl->AddText(ImGui::GetFont(), u * 0.27f, ImVec2(a.x + u * 0.0965f, (on ? a.y + u * 0.06f : b.lo.y + u * 0.09f)),
                 on ? COL_INK : COL_NUMBER, ImGui::GetKeyName(g_key));
     ImTextureData *icon = g_icon[shovel_load > 0];
-    ImVec2 c((a.x + z.x) / 2 + u * 0.03f, (a.y + z.y) / 2 + u * 0.05f);
-    float s = u * 0.31f;
-    if (icon) dl->AddImage(icon->GetTexRef(), ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y + s));
+    ImVec2 c((a.x + z.x) / 2, (a.y + z.y) / 2 + u * 0.04f);
+    float s = on ? u * 0.36f : u * 0.31f;   // the icon fills its square; chosen, it is dark and bigger, as the game's
+    if (icon) dl->AddImage(icon->GetTexRef(), ImVec2(c.x - s, c.y - s), ImVec2(c.x + s, c.y + s), ImVec2(0, 0),
+                           ImVec2(1, 1), on ? COL_INK : IM_COL32_WHITE);
     if (on)   // the aim mark, as the spray can's
         dl->AddCircle(ImVec2(d.x / 2, d.y / 2), d.y * 0.006f, IM_COL32(255, 255, 255, 230), 0, 2.0f);
 }

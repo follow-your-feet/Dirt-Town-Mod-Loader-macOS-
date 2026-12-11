@@ -48,6 +48,7 @@ if [ "$1" = install ]; then
     mkdir -p "$mods"
     for m in build/mods/*/; do
         name=$(basename "$m")
+        [ -d "$mods/_$name" ] && name="_$name"   # switched off in the game: stays off
         mkdir -p "$mods/$name"
         cp -R "$m" "$mods/$name/"   # keeps the mod's settings (shovel.toml ...)
         echo "installed $mods/$name"
@@ -71,8 +72,22 @@ if [ "$1" = app ]; then
         sips -z $((s * 2)) $((s * 2)) build/icon.png --out $icons/icon_${s}x${s}@2x.png >/dev/null
     done
     iconutil -c icns $icons -o "$app/Contents/Resources/AppIcon.icns"
-    codesign -s - -f --deep "$app"
-    rm -f build/DirtTownModLoader-macOS.zip
-    ditto -c -k --keepParent "$app" build/DirtTownModLoader-macOS.zip
-    echo "built $app ($version), build/DirtTownModLoader-macOS.zip"
+    # Signed ad hoc, or for a release: SIGN_ID="Developer ID Application: <team>" (hardened runtime, timestamp),
+    # and with NOTARY_PROFILE=<a notarytool keychain profile> notarized and stapled, so macOS opens it at once.
+    id="${SIGN_ID:--}"
+    opts=""
+    [ "$id" != - ] && opts="--options runtime --timestamp"
+    for lib in "$app"/Contents/Resources/*.dylib "$app"/Contents/Resources/mods/*/*.dylib; do
+        codesign -s "$id" $opts -f "$lib"
+    done
+    codesign -s "$id" $opts -f "$app"
+    zip=build/DirtTownModLoader-macOS.zip
+    rm -f $zip
+    ditto -c -k --keepParent "$app" $zip
+    if [ -n "$NOTARY_PROFILE" ]; then
+        xcrun notarytool submit $zip --keychain-profile "$NOTARY_PROFILE" --wait
+        xcrun stapler staple "$app"
+        rm -f $zip && ditto -c -k --keepParent "$app" $zip
+    fi
+    echo "built $app ($version, signed: $id), $zip"
 fi

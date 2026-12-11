@@ -42,4 +42,5 @@ fi
 
 cd "$game"
 export SteamAppId=5275590 SteamGameId=5275590 DYLD_INSERT_LIBRARIES="$root/libdtmodloader.dylib"
+export DT_MODLOADER_APP="${0:A:h:h:h}"   # the loader starts the game again through the app
 exec "$game/Dirt Town"

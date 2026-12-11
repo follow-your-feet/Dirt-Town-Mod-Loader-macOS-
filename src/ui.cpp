@@ -18,10 +18,10 @@ extern "C" {
 static ImGuiContext *g_ctx;
 static bool g_dump;
 static void (*g_fns[16])(void);
-static int g_n;
+static int g_owner[16], g_n;
 
 extern "C" void ml_on_frame(void (*fn)(void)) {
-    if (g_n < 16) g_fns[g_n++] = fn;
+    if (g_n < 16) g_owner[g_n] = ml_starting, g_fns[g_n++] = fn;
 }
 
 static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
@@ -42,7 +42,8 @@ static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
         if (strcmp(now, last)) ml_log("ui: %s", strcpy(last, now));
     }
     ml_menu_frame();
-    for (int i = 0; i < g_n; i++) g_fns[i]();
+    for (int i = 0; i < g_n; i++)
+        if (ml_mod_on(g_owner[i])) g_fns[i]();
 }
 
 extern "C" int ml_ui_attach(void) {

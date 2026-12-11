@@ -7,6 +7,10 @@
 int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, char *out, size_t out_n);
 // Opens the code mods in <mods>/<name>/<name>.dylib and starts them (src/mods.c).
 void ml_load_mods(const char *mods);
+extern int ml_starting;                        // the mod being started, -1 outside its start
+int ml_mod_on(int mod);                        // a mod's functions run (-1: the loader's own)
+int ml_switch_mod(const char *name, int on);   // 1 when its code is switched now (0: none, or not startable)
+void ml_restart(void);                         // quits the game and starts it again with the loader
 // Hooks the site's step (src/site.c): runs the mods' ml_on_site_step functions, the dev commands, and attaches to
 // the game's Dear ImGui once it is up.
 void ml_site_init(void);

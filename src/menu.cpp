@@ -13,7 +13,7 @@ extern "C" {
 }
 
 static char g_mods[1024];
-static bool g_open, g_changed, g_de;
+static bool g_open, g_restart, g_de;
 static ImFont *g_bold;
 
 static const char *tr(const char *en, const char *de) { return g_de ? de : en; }
@@ -37,41 +37,62 @@ static void open_folder(void) {
     posix_spawn(&pid, argv[0], NULL, NULL, argv, NULL);
 }
 
-// The game's menu bar (Settings, Mods, Quit) is drawn into the "start screen" window: its paper strip is the
-// light opaque colour bottom left. ponytail: found by colour; look again if the menu is restyled
-static bool menu_bar(ImVec2 *lo, ImVec2 *hi, ImU32 *paper) {
+// The game's menu bar (Settings, Mods, Quit) is drawn into the "start screen" window: a strip of light opaque paper
+// bottom left, with buttons framed in dark ink. Our button carries the strip on to the right, in the same measure.
+// ponytail: found by colour; look again if the menu is restyled
+struct Bar {
+    ImVec2 lo, hi;       // the strip
+    ImVec2 ink_lo, ink_hi;   // its buttons' frames
+    ImU32 top, bottom, ink;   // the strip's gradient, the frames' ink
+};
+
+static bool menu_bar(Bar *b) {
     ImGuiWindow *w = ImGui::FindWindowByName("start screen");
     if (!w || !w->Active) return false;
     ImVec2 d = ImGui::GetIO().DisplaySize;
-    *lo = d, *hi = ImVec2(0, 0);
+    auto in = [&](const ImDrawVert &v) { return v.pos.y > d.y * 0.86f && v.pos.x < d.x * 0.45f && v.pos.x > d.x * 0.06f; };
+    // the frames: dark opaque vertices (the player's name tag beside the bar is in red)
+    b->ink_lo = d, b->ink_hi = ImVec2(0, 0);
     for (const ImDrawVert &v : w->DrawList->VtxBuffer) {
         ImU32 c = v.col;
-        int r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff, a = c >> 24;
-        if (a == 255 && r > 215 && g > 205 && b > 170 && b < 235 && v.pos.y > d.y * 0.86f && v.pos.x < d.x * 0.45f &&
-            v.pos.x > d.x * 0.06f)
-            *lo = ImMin(*lo, v.pos), *hi = ImMax(*hi, v.pos), *paper = c;
+        if (in(v) && c >> 24 == 255 && (c & 0xff) < 80 && (c >> 8 & 0xff) < 80 && (c >> 16 & 0xff) < 80)
+            b->ink_lo = ImMin(b->ink_lo, v.pos), b->ink_hi = ImMax(b->ink_hi, v.pos), b->ink = c;
     }
-    return hi->x > lo->x && hi->y - lo->y > d.y * 0.02f;
+    if (b->ink_hi.x <= b->ink_lo.x) return false;
+    // the paper round them (only right of the first frame: the name tag left of it is paper too, and tilted):
+    // light opaque colours, a gradient from its top colour to its bottom one
+    b->lo = d, b->hi = ImVec2(0, 0);
+    for (const ImDrawVert &v : w->DrawList->VtxBuffer) {
+        ImU32 c = v.col;
+        int r = c & 0xff, g = c >> 8 & 0xff, bl = c >> 16 & 0xff, a = c >> 24;
+        if (!in(v) || v.pos.x < b->ink_lo.x || a != 255 || r <= 215 || g <= 205 ||
+            bl <= 170 || bl >= 235)
+            continue;
+        if (v.pos.y < b->lo.y) b->top = c;
+        if (v.pos.y > b->hi.y) b->bottom = c;
+        b->lo = ImMin(b->lo, v.pos), b->hi = ImMax(b->hi, v.pos);
+    }
+    return b->hi.x > b->ink_hi.x && b->lo.y < b->ink_lo.y;
 }
 
 static void button(void) {
-    ImVec2 lo, hi;
-    ImU32 paper = IM_COL32(236, 228, 205, 255);
-    if (!menu_bar(&lo, &hi, &paper)) return;
+    Bar b;
+    if (!menu_bar(&b)) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    float h = hi.y - lo.y, fs = h * 0.34f, pad = h * 0.2f;
-    const ImU32 ink = IM_COL32(35, 30, 25, 255);
+    // measured on the game's bar: buttons 0.3 of their height apart, the strip 0.38 past the last one
+    float bh = b.ink_hi.y - b.ink_lo.y, fs = bh * 0.5f, frame = ImMax(2.0f, bh * 0.085f);
     const char *label = tr("MAC MODS", "MAC-MODS");
     ImFont *font = g_bold ? g_bold : ImGui::GetFont();
     float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, label).x;
-    ImVec2 a(hi.x + h * 0.25f, lo.y), z(a.x + tw + h * 0.9f + pad * 2, hi.y);   // a strip of its own beside it
-    dl->AddRectFilled(ImVec2(a.x + 3, a.y + 4), ImVec2(z.x + 3, z.y + 4), IM_COL32(0, 0, 0, 60));
-    dl->AddRectFilled(a, z, paper);
-    ImVec2 ba(a.x + pad, a.y + h * 0.24f), bz(z.x - pad, z.y - h * 0.24f);
+    // the button after the last one; the strip goes on round it
+    ImVec2 ba(b.ink_hi.x + bh * 0.3f, b.ink_lo.y), bz(ba.x + tw + bh * 0.62f, b.ink_hi.y);
+    dl->AddRectFilledMultiColor(ImVec2(b.hi.x - 1, b.lo.y), ImVec2(bz.x + bh * 0.38f, b.hi.y), b.top, b.top, b.bottom,
+                                b.bottom);
     bool hover = ImGui::IsMouseHoveringRect(ba, bz, false) && !g_open && ImGui::GetFrameCount() > 120;   // not a click left over from the start
-    if (hover) dl->AddRectFilled(ba, bz, ink);
-    dl->AddRect(ba, bz, ink, 0, 0, ImMax(2.0f, h * 0.045f));
-    dl->AddText(font, fs, ImVec2((ba.x + bz.x - tw) / 2, (ba.y + bz.y - fs) / 2), hover ? paper : ink, label);
+    if (hover) dl->AddRectFilled(ba, bz, b.ink);
+    float h = frame * 0.5f;
+    dl->AddRect(ImVec2(ba.x + h, ba.y + h), ImVec2(bz.x - h, bz.y - h), b.ink, 0, 0, frame);
+    dl->AddText(font, fs, ImVec2((ba.x + bz.x - tw) / 2, (ba.y + bz.y - fs) / 2), hover ? b.top : b.ink, label);
     if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) g_open = true;
 }
 
@@ -107,8 +128,8 @@ static void page(void) {
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
     ImGui::TextUnformatted(tr("Mods of the macOS mod loader. The game's own mods are under MODS.",
                               "Mods des Mac-Modloaders. Die Mods des Spiels findest du unter MODS."));
-    ImGui::TextUnformatted(tr("New mod: put its folder into the mods folder.",
-                              "Neuer Mod: seinen Ordner in den Mods-Ordner legen."));
+    ImGui::TextUnformatted(tr("New mod: put its folder into the mods folder. Code mods switch at once.",
+                              "Neuer Mod: seinen Ordner in den Mods-Ordner legen. Code-Mods schalten sofort."));
     ImGui::PopStyleColor();
     ImGui::Spacing();
     ImGui::Separator();
@@ -136,8 +157,9 @@ static void page(void) {
             snprintf(from, sizeof from, "%s/%s", g_mods, names[i]);
             snprintf(to, sizeof to, "%s/%s%s", g_mods, on ? "" : "_", name);
             if (rename(from, to) == 0) {
-                g_changed = true;
                 ml_log("menu: mod %s %s", name, on ? "on" : "off");
+                // code now; data (and code that could not start now) from the next start
+                if ((code && !ml_switch_mod(name, on)) || data) g_restart = true;
             }
         }
         ImGui::SameLine(d.y * 0.4f);
@@ -148,10 +170,11 @@ static void page(void) {
         ImGui::PopID();
     }
     ImGui::Separator();
-    if (g_changed) {
+    if (g_restart) {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(185, 40, 30, 255));
-        ImGui::TextUnformatted(tr("Restart the game to apply.", "Starte das Spiel neu, damit es gilt."));
+        ImGui::TextUnformatted(tr("Data mods count from the next start.", "Daten-Mods gelten ab dem n\xc3\xa4" "chsten Start."));
         ImGui::PopStyleColor();
+        if (ImGui::Button(tr("RESTART THE GAME", "SPIEL NEU STARTEN"))) ml_restart();
     }
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
     ImGui::TextUnformatted(g_mods);

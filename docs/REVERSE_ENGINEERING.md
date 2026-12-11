@@ -118,8 +118,12 @@ the game's backend uploads them.
   1.276u wide, its tile white `0xf5`, 1.176u square, radius 0.14u, shadow `0x38000000` 0.072u down, dark ink
   `0xff111111`. A machine's hint box above the belt has the band's colour, so the belt is found by its dashes.
 - The main menu is the window `start screen` (children `register`, `chit`); its bar Settings / Mods / Quit is
-  drawn into it, a strip of opaque paper bottom left. `src/menu.cpp` puts its MAC MODS button beside it. The
+  drawn into it: an axis-aligned gradient quad (top `0xffd0e7f0`, bottom `0xffb3d2df`, ImGui ABGR) with buttons
+  framed in `0xff18232a`, 0.3 of a button's height apart, the strip 0.38 past the last one; the player's name tag
+  left of it is tilted paper too. `src/menu.cpp` carries the strip on with its MAC MODS button. The
   game's fonts are Roboto (Regular, Medium, Bold, Black) and Courier Prime.
+- `data.pack` is opened for each file the game reads (530 times up to the main menu) and closed again; its index
+  is read once, so data overrides count from the next start.
 - The controls settings are the window `controls`, with no ImGui items in it (content size 0): the game draws
   its list itself. The list comes from a fixed table of 104 controls at `0x1012a46c8`, 0x68 bytes each (id such
   as `player.belt_camera`, name, description, group, default keys); several loops count to 104, so it takes no

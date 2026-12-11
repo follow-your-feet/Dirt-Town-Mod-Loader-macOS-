@@ -8,17 +8,18 @@ static const uint8_t STEP_PROLOGUE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x
 
 static void (*g_step)(uintptr_t site);
 static void (*g_fns[16])(uintptr_t site);
-static int g_n;
+static int g_owner[16], g_n;
 
 void ml_on_site_step(void (*fn)(uintptr_t site)) {
-    if (g_n < 16) g_fns[g_n++] = fn;
+    if (g_n < 16) g_owner[g_n] = ml_starting, g_fns[g_n++] = fn;
 }
 
 static void step(uintptr_t site) {
     static int ui;
     g_step(site);
     if (!ui) ui = ml_ui_attach();
-    for (int i = 0; i < g_n; i++) g_fns[i](site);
+    for (int i = 0; i < g_n; i++)
+        if (ml_mod_on(g_owner[i])) g_fns[i](site);
     ml_devcmd_tick(site);
 }
 

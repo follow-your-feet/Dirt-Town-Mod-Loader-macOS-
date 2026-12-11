@@ -34,7 +34,8 @@ they cannot do yet.
    asks for its folder once.
 
 The app comes with the example mods (the shovel). In the game's main menu, **MAC MODS** (next to Quit) lists the
-loader's mods, switches them on and off and opens the mods folder. Starting the game from Steam runs it without
+loader's mods and opens the mods folder. Code mods switch on and off at once; data mods count from the next start,
+and the page offers to restart the game for them. Starting the game from Steam runs it without
 the loader, as always.
 
 ### Build it yourself
@@ -45,6 +46,13 @@ You need Xcode or the Command Line Tools (`xcode-select --install`).
 git clone https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-.git
 cd Dirt-Town-Mod-Loader-macOS-
 ./build.sh app           # build/Dirt Town Mod Loader.app, and the zip for a release
+```
+
+A release is signed and notarized, so macOS opens it without asking. That takes a "Developer ID Application"
+certificate in the keychain and a notarytool profile (`xcrun notarytool store-credentials <profile>`, once):
+
+```sh
+SIGN_ID="Developer ID Application: <name> (<team>)" NOTARY_PROFILE=<profile> ./build.sh app
 ```
 
 Or without the app: `./build.sh install` builds the loader and copies the example mods into the mods folder, and
@@ -95,7 +103,9 @@ your mod changes, never the whole game data.
 Copy `examples/shovel` to `examples/<your_mod>`; `./build.sh install` builds every folder in `examples/` into
 `build/mods/<name>/<name>.dylib` and installs it. A mod starts in its `ML_MOD_START(const char *dir)` and uses
 the functions of [include/macloader.h](include/macloader.h): `ml_on_site_step`, `ml_on_frame` (Dear ImGui calls
-work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`. The game's addresses are those of one
+work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`. When the player switches the mod off,
+the loader skips its step and frame functions and calls its `ML_MOD_SWITCHED(int on)`, if it has one, to stop
+the rest. The game's addresses are those of one
 build: check its code bytes before you hook or patch (`ml_hook` does), so the mod does nothing on another build.
 
 ## How it works
