@@ -4,10 +4,12 @@
 #include <dirent.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "imgui.h"
 #include "imgui_internal.h"
+#include <algorithm>
 extern "C" {
 #include "loader.h"
 }
@@ -37,62 +39,99 @@ static void open_folder(void) {
     posix_spawn(&pid, argv[0], NULL, NULL, argv, NULL);
 }
 
-// The game's menu bar (Settings, Mods, Quit) is drawn into the "start screen" window: a strip of light opaque paper
-// bottom left, with buttons framed in dark ink. Our button carries the strip on to the right, in the same measure.
+// The game's menu bar (Settings, Mods, Quit) is drawn into the "start screen" window: a strip of paper (a gradient,
+// a faint dark edge) bottom left, with buttons framed in dark ink. Our button carries the strip on, measured off the
+// game's own: the frames' edges, the gap between buttons, the strip's padding, the labels' height and insets.
 // ponytail: found by colour; look again if the menu is restyled
 struct Bar {
-    ImVec2 lo, hi;       // the strip
-    ImVec2 ink_lo, ink_hi;   // its buttons' frames
-    ImU32 top, bottom, ink;   // the strip's gradient, the frames' ink
+    ImVec2 lo, hi;           // the strip's paper
+    float top, bottom;       // the frames' outer edges (y)
+    float last, gap, core;   // the last frame's right edge, the gap before it, its line's solid core
+    float text_top, text_h, inset_l, inset_r;   // the labels
+    ImU32 top_col, bottom_col, ink;
 };
 
 static bool menu_bar(Bar *b) {
     ImGuiWindow *w = ImGui::FindWindowByName("start screen");
     if (!w || !w->Active) return false;
-    ImVec2 d = ImGui::GetIO().DisplaySize;
+    ImVec2 d = ImGui::GetIO().DisplaySize, white = w->DrawList->_Data->TexUvWhitePixel;
     auto in = [&](const ImDrawVert &v) { return v.pos.y > d.y * 0.86f && v.pos.x < d.x * 0.45f && v.pos.x > d.x * 0.06f; };
-    // the frames: dark opaque vertices (the player's name tag beside the bar is in red)
-    b->ink_lo = d, b->ink_hi = ImVec2(0, 0);
+    auto ink = [](ImU32 c) { return c >> 24 == 255 && (c & 0xff) < 80 && (c >> 8 & 0xff) < 80 && (c >> 16 & 0xff) < 80; };
+    // the frames (solid ink) and the labels (ink from the font)
+    float xs[64];
+    int n = 0;
+    ImVec2 lo = d, hi(0, 0), tlo = d, thi(0, 0);
     for (const ImDrawVert &v : w->DrawList->VtxBuffer) {
-        ImU32 c = v.col;
-        if (in(v) && c >> 24 == 255 && (c & 0xff) < 80 && (c >> 8 & 0xff) < 80 && (c >> 16 & 0xff) < 80)
-            b->ink_lo = ImMin(b->ink_lo, v.pos), b->ink_hi = ImMax(b->ink_hi, v.pos), b->ink = c;
+        if (!in(v) || !ink(v.col)) continue;
+        b->ink = v.col;
+        if (v.uv.x != white.x || v.uv.y != white.y) {
+            tlo = ImMin(tlo, v.pos), thi = ImMax(thi, v.pos);
+            continue;
+        }
+        lo = ImMin(lo, v.pos), hi = ImMax(hi, v.pos);
+        int k = 0;
+        while (k < n && xs[k] != v.pos.x) k++;
+        if (k == n && n < 64) xs[n++] = v.pos.x;
     }
-    if (b->ink_hi.x <= b->ink_lo.x) return false;
-    // the paper round them (only right of the first frame: the name tag left of it is paper too, and tilted):
-    // light opaque colours, a gradient from its top colour to its bottom one
+    if (n < 12 || thi.x <= tlo.x) return false;
+    // each frame edge: the two x's of its line's solid core (the fringes round it are transparent)
+    std::sort(xs, xs + n);
+    b->top = lo.y, b->bottom = hi.y, b->last = xs[n - 1];
+    b->core = xs[n - 1] - xs[n - 2], b->gap = xs[n - 4] - xs[n - 5];
+    b->text_top = tlo.y, b->text_h = thi.y - tlo.y;
+    // the last label's insets
+    float tmin = d.x, tmax = 0;
+    for (const ImDrawVert &v : w->DrawList->VtxBuffer)
+        if (in(v) && ink(v.col) && (v.uv.x != white.x || v.uv.y != white.y) && v.pos.x > xs[n - 4])
+            tmin = ImMin(tmin, v.pos.x), tmax = ImMax(tmax, v.pos.x);
+    b->inset_l = tmin - xs[n - 4], b->inset_r = b->last - tmax;
+    // the paper round them (right of the first frame: the name tag left of it is paper too, and tilted)
     b->lo = d, b->hi = ImVec2(0, 0);
     for (const ImDrawVert &v : w->DrawList->VtxBuffer) {
         ImU32 c = v.col;
-        int r = c & 0xff, g = c >> 8 & 0xff, bl = c >> 16 & 0xff, a = c >> 24;
-        if (!in(v) || v.pos.x < b->ink_lo.x || a != 255 || r <= 215 || g <= 205 ||
-            bl <= 170 || bl >= 235)
+        int r = c & 0xff, g = c >> 8 & 0xff, bl = c >> 16 & 0xff;
+        if (!in(v) || v.pos.x < lo.x - (hi.y - lo.y) * 0.5f || c >> 24 != 255 || r <= 215 || g <= 205 || bl <= 170 ||
+            bl >= 235)
             continue;
-        if (v.pos.y < b->lo.y) b->top = c;
-        if (v.pos.y > b->hi.y) b->bottom = c;
+        if (v.pos.y < b->lo.y) b->top_col = c;
+        if (v.pos.y > b->hi.y) b->bottom_col = c;
         b->lo = ImMin(b->lo, v.pos), b->hi = ImMax(b->hi, v.pos);
     }
-    return b->hi.x > b->ink_hi.x && b->lo.y < b->ink_lo.y;
+    b->lo.x = ImMax(b->lo.x, lo.x - (b->top - b->lo.y));   // where the strip starts, as far out as it is above
+    return b->hi.x > b->last && b->lo.y < b->top;
 }
 
 static void button(void) {
     Bar b;
     if (!menu_bar(&b)) return;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    // measured on the game's bar: buttons 0.3 of their height apart, the strip 0.38 past the last one
-    float bh = b.ink_hi.y - b.ink_lo.y, fs = bh * 0.5f, frame = ImMax(2.0f, bh * 0.085f);
     const char *label = tr("MAC MODS", "MAC-MODS");
     ImFont *font = g_bold ? g_bold : ImGui::GetFont();
-    float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, label).x;
-    // the button after the last one; the strip goes on round it
-    ImVec2 ba(b.ink_hi.x + bh * 0.3f, b.ink_lo.y), bz(ba.x + tw + bh * 0.62f, b.ink_hi.y);
-    dl->AddRectFilledMultiColor(ImVec2(b.hi.x - 1, b.lo.y), ImVec2(bz.x + bh * 0.38f, b.hi.y), b.top, b.top, b.bottom,
-                                b.bottom);
+    // the size whose round capitals are as tall as the game's labels' (MODS: an O's box, overshoot and padding
+    // included, so measured at that size)
+    const ImFontGlyph *e = font->GetFontBaked(100)->FindGlyph('O');
+    float fs = b.text_h * 100 / (e->Y1 - e->Y0);
+    e = font->GetFontBaked(fs)->FindGlyph('O');
+    fs *= b.text_h / (e->Y1 - e->Y0);
+    e = font->GetFontBaked(fs)->FindGlyph('O');
+    // the label's ink, from its first glyph's left edge to its last one's right edge
+    ImFontBaked *baked = font->GetFontBaked(fs);
+    const ImFontGlyph *m = baked->FindGlyph((ImWchar)label[0]), *z = baked->FindGlyph((ImWchar)label[strlen(label) - 1]);
+    float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, label).x - m->X0 - (z->AdvanceX - z->X1);
+    ImVec2 ba(b.last + b.gap, b.top), bz(ba.x + b.inset_l + tw + b.inset_r, b.bottom);
+    float pad = b.lo.x < b.hi.x ? b.top - b.lo.y : 0;   // the strip's padding round the frames, as above them
+    ImVec2 sa(b.hi.x - 1, b.lo.y), sz(bz.x + pad, b.hi.y);
+    dl->AddRect(ImVec2(sa.x, sa.y - 0.5f), ImVec2(sz.x + 0.5f, sz.y + 0.5f), IM_COL32(0, 0, 0, 0x3c), 0.0f, 1.0f);   // the edge
+    dl->AddRectFilled(ImVec2(sa.x, sa.y), ImVec2(sz.x, sa.y + 1), b.top_col);   // over the edge's left end
+    dl->AddRectFilledMultiColor(sa, sz, b.top_col, b.top_col, b.bottom_col, b.bottom_col);
     bool hover = ImGui::IsMouseHoveringRect(ba, bz, false) && !g_open && ImGui::GetFrameCount() > 120;   // not a click left over from the start
+    // the frame: a line as thick as the game's (ImGui: solid core = thickness - 1, its path 0.5 inside the rect)
+    float h = b.core * 0.5f;
     if (hover) dl->AddRectFilled(ba, bz, b.ink);
-    float h = frame * 0.5f;
-    dl->AddRect(ImVec2(ba.x + h, ba.y + h), ImVec2(bz.x - h, bz.y - h), b.ink, 0, 0, frame);
-    dl->AddText(font, fs, ImVec2((ba.x + bz.x - tw) / 2, (ba.y + bz.y - fs) / 2), hover ? b.top : b.ink, label);
+    dl->AddRect(ImVec2(ba.x + h - 0.5f, ba.y + h - 0.5f), ImVec2(bz.x - h + 0.49f, bz.y - h + 0.49f), b.ink, 0.0f,
+                b.core + 1);
+    dl->AddText(font, fs, ImVec2(ba.x + b.inset_l - m->X0, b.text_top - e->Y0),
+                hover ? b.top_col : b.ink, label);
     if (hover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) g_open = true;
 }
 
