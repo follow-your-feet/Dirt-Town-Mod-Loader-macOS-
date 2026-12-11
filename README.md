@@ -1,0 +1,98 @@
+# Dirt Town Mod Loader for macOS
+
+A small mod loader for [Dirt Town](https://store.steampowered.com/app/5275590/) on macOS (Apple Silicon).
+It is one `.dylib` that the game loads at start. It never changes the game's files: stop using it and the game
+is back to normal.
+
+The game's own mods (the `mods` folder of your profile, format 2) keep working as before. This loader adds what
+they cannot do yet.
+
+> Early stage. Tested on Dirt Town 0.2.0 (5c25db8fe242), staging branch, macOS on Apple Silicon.
+
+## What it does
+
+- **Data overrides:** replace or add any file of the game's data (`data.pack`): settings, texts, machine
+  files, sounds. Put the file in `mods/<your_mod>/override/<path in the game data>`.
+- Writes a log, `macloader.log`.
+- Planned: code mods (new tools, such as a shovel on tool belt slot 9). The groundwork is there: the loader can
+  find and patch the game's code (see [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)).
+
+## Install
+
+You need Xcode or the Command Line Tools (`xcode-select --install`) to build it.
+
+```sh
+git clone https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-.git
+cd Dirt-Town-Mod-Loader-macOS-
+./build.sh
+```
+
+Start Steam, then start the game with the loader:
+
+```sh
+./run.sh
+```
+
+If your Steam library is somewhere else: `DIRT_TOWN="/path/to/steamapps/common/Dirt Town" ./run.sh`.
+
+## Folders
+
+Everything the loader keeps is in `~/Library/Application Support/Dirt Town/macloader/`:
+
+```
+macloader/
+  macloader.log                    written at every start
+  mods/
+    my_mod/
+      override/
+        lang/de.toml               replaces data/lang/de.toml
+        machines/truck.toml        replaces data/machines/truck.toml
+    _parked_mod/                   a name starting with _ is ignored
+  cache/
+    data.pack                      the game's data with the overrides in (made by the loader)
+```
+
+If two mods give the same file, the mod whose folder name sorts last wins, and the log says `CONFLICT`.
+
+## Making an override
+
+To start from the game's own file, copy it out of `data.pack` with `dt_files.py` from
+[veilednet/DirtTownModLoader](https://github.com/veilednet/DirtTownModLoader/tree/main/tools) (Python 3, read
+only):
+
+```sh
+python3 dt_files.py list machines/
+python3 dt_files.py get lang/de.toml --game "$HOME/Library/Application Support/Steam/steamapps/common/Dirt Town"
+```
+
+Edit the copy, put it under `override/` with the same path, start the game with `./run.sh`. Ship only the files
+your mod changes, never the whole game data.
+
+## How it works
+
+- `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
+  macOS lets it load the library.
+- The loader hooks `fopen`. At start it makes an APFS clone of `data.pack` (instant, takes no extra disk
+  space), appends the override files and a new index, and gives the game that copy when it opens `data.pack`.
+  The copy is rebuilt only when an override file changes.
+
+## Uninstall
+
+Start the game from Steam as usual. Delete `~/Library/Application Support/Dirt Town/macloader/` to remove the
+mods and the cache.
+
+## Development
+
+```sh
+./build.sh                                     # build/libdtmodloader.dylib
+clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c
+build/pack_test "<game>/data.pack" <mods dir> <cache dir>   # builds a pack with overrides, without the game
+DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
+```
+
+`re/xref.py` finds which functions of the game use a given text, the starting point for code mods.
+
+## Thanks
+
+- [veilednet/DirtTownModLoader](https://github.com/veilednet/DirtTownModLoader), the Windows loader, for its
+  documentation of the game's formats and its tools.
