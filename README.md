@@ -96,3 +96,7 @@ DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
 
 - [veilednet/DirtTownModLoader](https://github.com/veilednet/DirtTownModLoader), the Windows loader, for its
   documentation of the game's formats and its tools.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Dirt Town and its data belong to their makers; this repository holds none of it.
