@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.3.0"
+#define ML_VERSION "0.4.0"
 
 // A mod's start function: ML_MOD_START(const char *dir) { ... }
 #define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start

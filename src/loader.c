@@ -32,6 +32,16 @@ void ml_log(const char *fmt, ...) {
     fflush(g_log);
 }
 
+#include <CoreFoundation/CoreFoundation.h>
+static int system_german(void) {
+    CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+    char lang[16] = "";
+    if (langs && CFArrayGetCount(langs) > 0)
+        CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), lang, sizeof lang, kCFStringEncodingUTF8);
+    if (langs) CFRelease(langs);
+    return strncmp(lang, "de", 2) == 0;
+}
+
 __attribute__((constructor)) static void start(void) {
     const char *home = getenv("HOME");
     char root[1024], path[1024], mods[1024], cache[1024];
@@ -62,6 +72,7 @@ __attribute__((constructor)) static void start(void) {
     ml_devcmd_init(root);
     ml_site_init();
     ml_load_mods(mods);
+    ml_menu_init(mods, system_german());   // ponytail: the game's own language setting would be better
 }
 
 static FILE *my_fopen(const char *p, const char *m) {

@@ -24,21 +24,32 @@ they cannot do yet.
 
 ## Install
 
-You need Xcode or the Command Line Tools (`xcode-select --install`) to build it.
+1. Download `DirtTownModLoader-macOS.zip` from the
+   [latest release](https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-/releases/latest) and open it.
+2. Move **Dirt Town Mod Loader** into your Applications folder.
+3. Open it. The app is not notarized by Apple, so the first time macOS refuses: open **System Settings ›
+   Privacy & Security**, scroll down to the note about Dirt Town Mod Loader and click **Open Anyway**.
+4. From then on, start the game with **Dirt Town Mod Loader** instead of Steam's Play button (Steam must be
+   installed; the app starts it if it is not running). If your game is not in Steam's default library, the app
+   asks for its folder once.
+
+The app comes with the example mods (the shovel). In the game's main menu, **MAC MODS** (next to Quit) lists the
+loader's mods, switches them on and off and opens the mods folder. Starting the game from Steam runs it without
+the loader, as always.
+
+### Build it yourself
+
+You need Xcode or the Command Line Tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-.git
 cd Dirt-Town-Mod-Loader-macOS-
-./build.sh install       # builds the loader and copies the example mods (the shovel) into the mods folder
+./build.sh app           # build/Dirt Town Mod Loader.app, and the zip for a release
 ```
 
-Start Steam, then start the game with the loader:
-
-```sh
-./run.sh
-```
-
-If your Steam library is somewhere else: `DIRT_TOWN="/path/to/steamapps/common/Dirt Town" ./run.sh`.
+Or without the app: `./build.sh install` builds the loader and copies the example mods into the mods folder, and
+`./run.sh` starts the game with it (Steam must be running; `DIRT_TOWN="/path/to/Dirt Town" ./run.sh` for another
+library).
 
 ## Folders
 
@@ -47,6 +58,8 @@ Everything the loader keeps is in `~/Library/Application Support/Dirt Town/maclo
 ```
 macloader/
   macloader.log                    written at every start
+  game_folder.txt                  where the app found the game
+  libdtmodloader.dylib             the loader, copied there by the app
   mods/
     my_mod/
       override/
@@ -87,7 +100,7 @@ build: check its code bytes before you hook or patch (`ml_hook` does), so the mo
 
 ## How it works
 
-- `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
+- The app (`app/launcher.sh`) or `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
   macOS lets it load the library.
 - The loader hooks `fopen` and the site's step (only on the game build it knows: it checks the code first),
   and attaches to the game's Dear ImGui 1.92.9 context; `third_party/imgui` is that version. Code mods use the
@@ -105,6 +118,8 @@ mods and the cache.
 
 ```sh
 ./build.sh                                     # build/libdtmodloader.dylib, build/mods/
+./build.sh app                                 # the app and its release zip
+DT_LOADER_UI_TRACE=1 ./run.sh                  # logs the game's Dear ImGui windows whenever they change
 clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c
 build/pack_test "<game>/data.pack" <mods dir> <cache dir>   # builds a pack with overrides, without the game
 DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens

@@ -12,7 +12,10 @@ void ml_load_mods(const char *mods);
 void ml_site_init(void);
 // Dear ImGui in the game's frame (src/ui.cpp): attach once the game's context is up, 1 when attached.
 int ml_ui_attach(void);
-void ml_ui_dump_windows(void);   // logs the game's windows shown in the next frame
+void ml_ui_dump_windows(void);
+// The loader's page in the game's main menu (src/menu.cpp): its mods, switched on and off.
+void ml_menu_init(const char *mods, int german);
+void ml_menu_frame(void);   // logs the game's windows shown in the next frame
 // Development commands from <root>/cmd.txt (src/devcmd.c), run on each site step.
 void ml_devcmd_init(const char *root);
 void ml_devcmd_tick(uintptr_t site);

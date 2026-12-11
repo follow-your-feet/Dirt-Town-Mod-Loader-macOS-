@@ -53,3 +53,26 @@ if [ "$1" = install ]; then
         echo "installed $mods/$name"
     done
 fi
+
+# The app: "./build.sh app" makes build/Dirt Town Mod Loader.app and build/DirtTownModLoader-macOS.zip, for a
+# GitHub release. It holds the loader and the example mods; app/launcher.sh is its executable.
+if [ "$1" = app ]; then
+    app="build/Dirt Town Mod Loader.app"
+    version=$(sed -n 's/.*ML_VERSION "\(.*\)"/\1/p' include/macloader.h)
+    rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/mods"
+    sed "s/VERSION/$version/" app/Info.plist > "$app/Contents/Info.plist"
+    cp app/launcher.sh "$app/Contents/MacOS/launcher" && chmod +x "$app/Contents/MacOS/launcher"
+    cp build/libdtmodloader.dylib "$app/Contents/Resources/"
+    cp -R build/mods/ "$app/Contents/Resources/mods/"
+    icons=build/AppIcon.iconset && mkdir -p $icons
+    swift app/icon.swift examples/shovel/assets/shovel_full.png build/icon.png
+    for s in 16 32 128 256 512; do
+        sips -z $s $s build/icon.png --out $icons/icon_${s}x${s}.png >/dev/null
+        sips -z $((s * 2)) $((s * 2)) build/icon.png --out $icons/icon_${s}x${s}@2x.png >/dev/null
+    done
+    iconutil -c icns $icons -o "$app/Contents/Resources/AppIcon.icns"
+    codesign -s - -f --deep "$app"
+    rm -f build/DirtTownModLoader-macOS.zip
+    ditto -c -k --keepParent "$app" build/DirtTownModLoader-macOS.zip
+    echo "built $app ($version), build/DirtTownModLoader-macOS.zip"
+fi

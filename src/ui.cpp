@@ -5,6 +5,8 @@
 // context fields its EndFrame reads). So this library runs its own copy of ImGui's code on the game's context:
 // it takes the context from the game's GImGui and adds a context hook, which the game's EndFrame calls each frame
 // before it ends the frame. Inside it any ImGui call works as in the game's own UI code.
+#include <stdlib.h>
+#include <string.h>
 #include "imgui.h"
 #include "imgui_internal.h"
 extern "C" {
@@ -32,6 +34,14 @@ static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
                        w->Size.x, w->Size.y, w->ContentSize.y, w->Flags);
         ml_log("ui: display %.0f x %.0f", ctx->IO.DisplaySize.x, ctx->IO.DisplaySize.y);
     }
+    if (getenv("DT_LOADER_UI_TRACE")) {   // logs the shown windows each time they change
+        static char last[2048];
+        char now[2048] = "";
+        for (ImGuiWindow *w : ctx->Windows)
+            if (w->Active && strlen(now) + strlen(w->Name) + 2 < sizeof now) strcat(strcat(now, w->Name), ",");
+        if (strcmp(now, last)) ml_log("ui: %s", strcpy(last, now));
+    }
+    ml_menu_frame();
     for (int i = 0; i < g_n; i++) g_fns[i]();
 }
 
