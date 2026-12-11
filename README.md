@@ -27,8 +27,7 @@ they cannot do yet.
 1. Download `DirtTownModLoader-macOS.zip` from the
    [latest release](https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-/releases/latest) and open it.
 2. Move **Dirt Town Mod Loader** into your Applications folder.
-3. Open it. The app is not notarized by Apple, so the first time macOS refuses: open **System Settings ›
-   Privacy & Security**, scroll down to the note about Dirt Town Mod Loader and click **Open Anyway**.
+3. Open it. It is signed and notarized, so macOS only asks once whether to open a downloaded app.
 4. From then on, start the game with **Dirt Town Mod Loader** instead of Steam's Play button (Steam must be
    installed; the app starts it if it is not running). If your game is not in Steam's default library, the app
    asks for its folder once.
@@ -48,11 +47,11 @@ cd Dirt-Town-Mod-Loader-macOS-
 ./build.sh app           # build/Dirt Town Mod Loader.app, and the zip for a release
 ```
 
-A release is signed and notarized, so macOS opens it without asking. That takes a "Developer ID Application"
-certificate in the keychain and a notarytool profile (`xcrun notarytool store-credentials <profile>`, once):
+A release is signed with the Developer ID of Follow Your Feet OÜ and notarized, so macOS opens it without asking.
+Xcode does both with the Apple account signed in to it (no passwords in this repo):
 
 ```sh
-SIGN_ID="Developer ID Application: <name> (<team>)" NOTARY_PROFILE=<profile> ./build.sh app
+TEAM=586D6GYT6B ./build.sh app   # build/release/notarized/…app and the zip, stapled
 ```
 
 Or without the app: `./build.sh install` builds the loader and copies the example mods into the mods folder, and

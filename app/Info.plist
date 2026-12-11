@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>io.github.follow-your-feet.dirttown-modloader</string>
+<key>CFBundleIdentifier</key><string>com.follow-your-feet.dirttown-modloader</string>
 <key>CFBundleName</key><string>Dirt Town Mod Loader</string>
 <key>CFBundleDisplayName</key><string>Dirt Town Mod Loader</string>
 <key>CFBundleExecutable</key><string>launcher</string>

@@ -1,6 +1,7 @@
 #!/bin/zsh
-# The app's executable: installs the bundled mods, finds the game and starts it with the mod loader.
-res="${0:A:h}/../Resources"
+# Run by the app's executable (launcher.c): installs the bundled mods, finds the game and starts it with the loader.
+res="${0:A:h}"                 # Contents/Resources: the mods' own files
+code="${0:A:h:h}/Frameworks"   # Contents/Frameworks: the loader and the mods' code, signed with the app
 root="$HOME/Library/Application Support/Dirt Town/macloader"
 mods="$root/mods"
 mkdir -p "$mods"
@@ -9,12 +10,14 @@ say() { osascript -e "display alert \"Dirt Town Mod Loader\" message \"$1\"" >/d
 
 # The loader and the bundled mods, copied out of the app (installed or updated; a mod the player switched off,
 # _name, stays off). They are this app's own files: the quarantine flag of the download goes with the app.
-cp "$res/libdtmodloader.dylib" "$root/"
+cp "$code/libdtmodloader.dylib" "$root/"
 xattr -d com.apple.quarantine "$root/libdtmodloader.dylib" 2>/dev/null
 for m in "$res"/mods/*(N/); do
     n=${m:t}
     [[ -d "$mods/_$n" ]] && continue
-    mkdir -p "$mods/$n" && cp -R "$m/" "$mods/$n/" && xattr -dr com.apple.quarantine "$mods/$n" 2>/dev/null
+    mkdir -p "$mods/$n" && cp -R "$m/" "$mods/$n/"
+    [[ -f "$code/$n.dylib" ]] && cp "$code/$n.dylib" "$mods/$n/"
+    xattr -dr com.apple.quarantine "$mods/$n" 2>/dev/null
 done
 
 # The game: the folder remembered, else Steam's default library, else ask.

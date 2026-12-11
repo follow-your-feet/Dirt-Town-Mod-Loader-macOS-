@@ -60,34 +60,75 @@ fi
 if [ "$1" = app ]; then
     app="build/Dirt Town Mod Loader.app"
     version=$(sed -n 's/.*ML_VERSION "\(.*\)"/\1/p' include/macloader.h)
-    rm -rf "$app" && mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/mods"
-    sed "s/VERSION/$version/" app/Info.plist > "$app/Contents/Info.plist"
-    cp app/launcher.sh "$app/Contents/MacOS/launcher" && chmod +x "$app/Contents/MacOS/launcher"
-    cp build/libdtmodloader.dylib "$app/Contents/Resources/"
-    cp -R build/mods/ "$app/Contents/Resources/mods/"
+    c=$app/Contents
+    rm -rf "$app" && mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/mods"
+    sed "s/VERSION/$version/g" app/Info.plist > "$c/Info.plist"
+    clang -arch arm64 -O2 -Wall -mmacosx-version-min=13.0 -o "$c/MacOS/launcher" app/launcher.c
+    cp app/launcher.sh "$c/Resources/"
+    # code in Frameworks (signed with the app), the mods' other files in Resources/mods
+    cp build/libdtmodloader.dylib "$c/Frameworks/"
+    for m in build/mods/*/; do
+        name=$(basename "$m")
+        mkdir -p "$c/Resources/mods/$name"
+        cp "$m$name.dylib" "$c/Frameworks/"
+        [ -d "${m}assets" ] && cp -R "${m}assets" "$c/Resources/mods/$name/"
+    done
     icons=build/AppIcon.iconset && mkdir -p $icons
     swift app/icon.swift examples/shovel/assets/shovel_full.png build/icon.png
     for s in 16 32 128 256 512; do
         sips -z $s $s build/icon.png --out $icons/icon_${s}x${s}.png >/dev/null
         sips -z $((s * 2)) $((s * 2)) build/icon.png --out $icons/icon_${s}x${s}@2x.png >/dev/null
     done
-    iconutil -c icns $icons -o "$app/Contents/Resources/AppIcon.icns"
-    # Signed ad hoc, or for a release: SIGN_ID="Developer ID Application: <team>" (hardened runtime, timestamp),
-    # and with NOTARY_PROFILE=<a notarytool keychain profile> notarized and stapled, so macOS opens it at once.
-    id="${SIGN_ID:--}"
-    opts=""
-    [ "$id" != - ] && opts="--options runtime --timestamp"
-    for lib in "$app"/Contents/Resources/*.dylib "$app"/Contents/Resources/mods/*/*.dylib; do
-        codesign -s "$id" $opts -f "$lib"
-    done
-    codesign -s "$id" $opts -f "$app"
+    iconutil -c icns $icons -o "$c/Resources/AppIcon.icns"
+    # ad hoc, with the hardened runtime that notarization asks for (the export keeps it)
+    for lib in "$c"/Frameworks/*.dylib; do codesign -s - -o runtime -f "$lib"; done
+    codesign -s - -o runtime -f "$app"
     zip=build/DirtTownModLoader-macOS.zip
+    if [ -n "$TEAM" ]; then
+        # A release: like any Xcode app, through an archive that Xcode exports with the team's Developer ID
+        # (the Apple account signed in to Xcode, no passwords here) and sends to Apple's notary service.
+        archive=build/release/app.xcarchive
+        rm -rf build/release && mkdir -p "$archive/Products/Applications"
+        cp -R "$app" "$archive/Products/Applications/"
+        cat > "$archive/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>ArchiveVersion</key><integer>2</integer>
+<key>CreationDate</key><date>$(date -u +%Y-%m-%dT%H:%M:%SZ)</date>
+<key>Name</key><string>Dirt Town Mod Loader</string>
+<key>SchemeName</key><string>Dirt Town Mod Loader</string>
+<key>ApplicationProperties</key><dict>
+<key>ApplicationPath</key><string>Applications/Dirt Town Mod Loader.app</string>
+<key>CFBundleIdentifier</key><string>com.follow-your-feet.dirttown-modloader</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
+<key>Team</key><string>$TEAM</string>
+</dict>
+</dict></plist>
+PLIST
+        cat > build/release/options.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>method</key><string>developer-id</string>
+<key>destination</key><string>upload</string>
+<key>teamID</key><string>$TEAM</string>
+<key>signingStyle</key><string>automatic</string>
+</dict></plist>
+PLIST
+        xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist build/release/options.plist \
+            -exportPath build/release/export -allowProvisioningUpdates
+        echo "Waiting for notarization..."
+        for _ in $(seq 360); do   # up to 3 hours
+            xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath build/release/notarized >/dev/null 2>&1 && break
+            sleep 30
+        done
+        app="build/release/notarized/Dirt Town Mod Loader.app"
+        xcrun stapler validate "$app"
+        spctl --assess --type execute --verbose "$app"
+    fi
     rm -f $zip
     ditto -c -k --keepParent "$app" $zip
-    if [ -n "$NOTARY_PROFILE" ]; then
-        xcrun notarytool submit $zip --keychain-profile "$NOTARY_PROFILE" --wait
-        xcrun stapler staple "$app"
-        rm -f $zip && ditto -c -k --keepParent "$app" $zip
-    fi
-    echo "built $app ($version, signed: $id), $zip"
+    echo "built $app ($version), $zip"
 fi
