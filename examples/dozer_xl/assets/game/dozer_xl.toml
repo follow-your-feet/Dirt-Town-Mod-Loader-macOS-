@@ -263,7 +263,7 @@ right = "travel.right"
 brake = "brake.value"
 rimpull = 2000000   # the game caps rimpull at 2 MN
 range = { share = "range.value" }
-top_speed = 2.6
+top_speed = 5.2   # twice the dozer's
 stroke_s = 0.52
 brake_rise_s = 0.1
 pivot_speed = 0.44
