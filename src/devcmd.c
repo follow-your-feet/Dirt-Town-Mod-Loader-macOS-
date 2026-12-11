@@ -1,5 +1,6 @@
 // Commands for finding things in the running game: write lines to macloader/cmd.txt, the next site step runs
 // them and deletes the file. Output goes to macloader.log.
+//   ui             the game's ImGui windows shown in the next frame
 //   dump ADDR N    hex dump of N bytes at ADDR (hex), or +OFF from the site
 //   dev ARGS       copy build/libdtdev.dylib, load it and call its ml_dev(site, ARGS, ml_log, slide): experiments
 //                  in C without restarting the game (dev/dev.c, ./build.sh dev)
@@ -61,6 +62,7 @@ void ml_devcmd_tick(uintptr_t site) {
     while (f && fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (strncmp(line, "dump ", 5) == 0) dump(site, line + 5);
+        else if (strcmp(line, "ui") == 0) ml_ui_dump_windows();
         else if (strncmp(line, "dev", 3) == 0) dev(site, line[3] ? line + 4 : "");
         else if (*line) ml_log("cmd: unknown '%s'", line);
     }

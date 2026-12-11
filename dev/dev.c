@@ -228,5 +228,27 @@ void ml_dev(uintptr_t site, const char *args, LogFn log, uintptr_t slide) {
         log("dev: walker %llx at %.2f %.2f %.2f yaw %.3f, flag %u", m, pd[0], pd[1], pd[2], yaw, flag);
         return;
     }
+    if (strcmp(args, "near") == 0) {   // float and double triples near the walker at ground height, in walker and site
+        uint64_t v[2], m; double p[3];
+        int ci; peek(site + 0x14b74, &ci, 4);
+        if (peek(site + 0x147c0, v, 16) || peek(v[0] + 8 * ci, &m, 8) || peek(m + 0x1480, p, 24)) return;
+        static uint8_t buf[0x30000];
+        uint64_t bases[2] = {m, site}; size_t lens[2] = {0x6000, 0x30000};
+        for (int b = 0; b < 2; b++) {
+            memset(buf, 0, sizeof buf);
+            for (size_t c = 0; c < lens[b]; c += 0x1000) peek(bases[b] + c, buf + c, 0x1000);
+            for (size_t o = 0; o + 24 <= lens[b]; o += 4) {
+                float f[3]; double d[3];
+                memcpy(f, buf + o, 12);
+                if (fabsf(f[0] - (float)p[0]) < 6 && fabsf(f[2] - (float)p[2]) < 6 && fabsf(f[1] - (float)p[1]) < 3)
+                    log("near: %s f+%zx %.3f %.3f %.3f", b ? "site" : "walker", o, f[0], f[1], f[2]);
+                memcpy(d, buf + o, 24);
+                if (o % 8 == 0 && fabs(d[0] - p[0]) < 6 && fabs(d[2] - p[2]) < 6 && fabs(d[1] - p[1]) < 3)
+                    log("near: %s d+%zx %.3f %.3f %.3f", b ? "site" : "walker", o, d[0], d[1], d[2]);
+            }
+        }
+        log("near: walker at %.3f %.3f %.3f", p[0], p[1], p[2]);
+        return;
+    }
     log("dev: site %lx slide %lx args '%s'", (unsigned long)site, (unsigned long)slide, args);
 }

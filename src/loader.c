@@ -1,6 +1,7 @@
 // Dirt Town mod loader for macOS.
 // Injected with DYLD_INSERT_LIBRARIES. Everything it keeps lives in
-// ~/Library/Application Support/Dirt Town/macloader/: mods/, cache/, macloader.log.
+// ~/Library/Application Support/Dirt Town/macloader/: mods/, cache/, macloader.log. Data mods: mods/<mod>/override/,
+// code mods: mods/<mod>/<mod>.dylib (include/macloader.h).
 #include "loader.h"
 #include <fcntl.h>
 #include <stdarg.h>
@@ -59,7 +60,8 @@ __attribute__((constructor)) static void start(void) {
     if (r <= 0) g_pack_copy[0] = 0;
     ml_log(r > 0 ? "data overrides on: %d file(s)" : r == 0 ? "no data overrides" : "data overrides off", r);
     ml_devcmd_init(root);
-    ml_shovel_init();
+    ml_site_init();
+    ml_load_mods(mods);
 }
 
 static FILE *my_fopen(const char *p, const char *m) {

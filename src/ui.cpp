@@ -1,0 +1,52 @@
+// Drawing into the game's own Dear ImGui frame.
+//
+// The game is built with Dear ImGui 1.92.9 (docking branch), the same as third_party/imgui: its ImGuiIO,
+// ImGuiStyle and ImGuiContext have the layout of ours (checked: IMGUI_CHECKVERSION's sizes in the game, and the
+// context fields its EndFrame reads). So this library runs its own copy of ImGui's code on the game's context:
+// it takes the context from the game's GImGui and adds a context hook, which the game's EndFrame calls each frame
+// before it ends the frame. Inside it any ImGui call works as in the game's own UI code.
+#include "imgui.h"
+#include "imgui_internal.h"
+extern "C" {
+#include "loader.h"
+}
+
+#define GAME_GIMGUI 0x101329d10   // ImGuiContext *GImGui (unslid)
+
+static ImGuiContext *g_ctx;
+static bool g_dump;
+static void (*g_fns[16])(void);
+static int g_n;
+
+extern "C" void ml_on_frame(void (*fn)(void)) {
+    if (g_n < 16) g_fns[g_n++] = fn;
+}
+
+static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
+    ImGui::SetCurrentContext(ctx);
+    if (g_dump) {
+        g_dump = false;
+        for (ImGuiWindow *w : ctx->Windows)
+            if (w->Active)
+                ml_log("ui: window '%s' at %.0f %.0f size %.0f %.0f, content %.0f, flags %x", w->Name, w->Pos.x, w->Pos.y,
+                       w->Size.x, w->Size.y, w->ContentSize.y, w->Flags);
+        ml_log("ui: display %.0f x %.0f", ctx->IO.DisplaySize.x, ctx->IO.DisplaySize.y);
+    }
+    for (int i = 0; i < g_n; i++) g_fns[i]();
+}
+
+extern "C" int ml_ui_attach(void) {
+    if (g_ctx) return 1;
+    ImGuiContext *ctx = *(ImGuiContext **)(GAME_GIMGUI + ml_slide());
+    if (!ctx || !ctx->Initialized) return 0;
+    g_ctx = ctx;
+    ImGui::SetCurrentContext(ctx);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_EndFramePre;
+    hook.Callback = end_frame_pre;
+    ImGui::AddContextHook(ctx, &hook);
+    ml_log("ui: attached to the game's ImGui %s context", ImGui::GetVersion());
+    return 1;
+}
+
+extern "C" void ml_ui_dump_windows(void) { g_dump = true; }

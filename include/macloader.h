@@ -1,0 +1,43 @@
+// The macOS mod loader's API for code mods.
+//
+// A code mod is a .dylib in the loader's mods folder: mods/<name>/<name>.dylib (examples/shovel shows one, built by
+// build.sh). At the game's start the loader opens it and calls its
+//     void ml_mod_start(const char *dir);   // dir: the mod's folder, for its own files and settings
+// From there the mod uses the functions below; link it with -undefined dynamic_lookup, they live in the loader.
+//
+// Addresses of the game are those of its disassembly (unslid); add ml_slide(). They are for one build of the game:
+// check the code's bytes before you patch or hook (ml_hook does), so a mod does nothing on another build.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+#pragma GCC visibility push(default)
+
+#define ML_VERSION "0.3.0"
+
+// A mod's start function: ML_MOD_START(const char *dir) { ... }
+#define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start
+
+// Writes a line to macloader.log.
+void ml_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// Load address slide of the game executable.
+uintptr_t ml_slide(void);
+// Writes bytes over the game's code. 0 on success.
+int ml_write_code(uintptr_t at, const void *bytes, size_t n);
+// Hooks the game function at target (slid) whose first 16 bytes must equal expect; *original gets a function that
+// runs the original. 0 on success.
+int ml_hook(uintptr_t target, const uint8_t expect[16], void *replacement, void **original);
+// fn runs after each step of the running site (the level being played, or the menu's); site is the game's Site*.
+// Site steps stop while the game's window is in the background.
+void ml_on_site_step(void (*fn)(uintptr_t site));
+// fn runs at the end of each of the game's frames, inside its Dear ImGui frame: Dear ImGui calls work there as in
+// the game's own UI. The game is built with Dear ImGui 1.92.9 (docking): build against third_party/imgui.
+void ml_on_frame(void (*fn)(void));
+
+#pragma GCC visibility pop
+#ifdef __cplusplus
+}
+#endif

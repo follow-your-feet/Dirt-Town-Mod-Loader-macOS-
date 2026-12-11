@@ -13,12 +13,14 @@ they cannot do yet.
 
 - **Data overrides:** replace or add any file of the game's data (`data.pack`): settings, texts, machine
   files, sounds. Put the file in `mods/<your_mod>/override/<path in the game data>`.
-- **Shovel:** on foot, press **9** to take it up, then **left click**: the first click digs a small heap of
-  soil (about 0.06 m³) just ahead of you, the next lays it down again where you stand then. Press 1 to 8 to put
-  it away. There is no slot 9 on the belt's bar yet; `macloader.log` says what the shovel did.
+- **Code mods:** a `.dylib` per mod, `mods/<name>/<name>.dylib`, with an API to hook the game's code, run on
+  each game step and draw with the game's own Dear ImGui: [include/macloader.h](include/macloader.h).
+- **Example mod, the shovel** ([examples/shovel](examples/shovel)): on foot, press **9** to take it up (slot 9
+  on the tool belt), then **left click** where you aim: the first click digs a small heap of soil (about
+  0.06 m³), the next lays it down there. Press 1 to 8 to put it away. Its key can be changed in the game's
+  controls settings, in the header next to "Shown".
 - Writes a log, `macloader.log`.
-- Code mods are built into the loader for now. How the game's code was mapped:
-  [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
+- How the game's code was mapped: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
 
 ## Install
 
@@ -27,7 +29,7 @@ You need Xcode or the Command Line Tools (`xcode-select --install`) to build it.
 ```sh
 git clone https://github.com/follow-your-feet/Dirt-Town-Mod-Loader-macOS-.git
 cd Dirt-Town-Mod-Loader-macOS-
-./build.sh
+./build.sh install       # builds the loader and copies the example mods (the shovel) into the mods folder
 ```
 
 Start Steam, then start the game with the loader:
@@ -50,6 +52,10 @@ macloader/
       override/
         lang/de.toml               replaces data/lang/de.toml
         machines/truck.toml        replaces data/machines/truck.toml
+    shovel/
+      shovel.dylib                 a code mod: mods/<name>/<name>.dylib
+      assets/                      its own files
+      shovel.toml                  its settings (the key)
     _parked_mod/                   a name starting with _ is ignored
   cache/
     data.pack                      the game's data with the overrides in (made by the loader)
@@ -71,12 +77,21 @@ python3 dt_files.py get lang/de.toml --game "$HOME/Library/Application Support/S
 Edit the copy, put it under `override/` with the same path, start the game with `./run.sh`. Ship only the files
 your mod changes, never the whole game data.
 
+## Making a code mod
+
+Copy `examples/shovel` to `examples/<your_mod>`; `./build.sh install` builds every folder in `examples/` into
+`build/mods/<name>/<name>.dylib` and installs it. A mod starts in its `ML_MOD_START(const char *dir)` and uses
+the functions of [include/macloader.h](include/macloader.h): `ml_on_site_step`, `ml_on_frame` (Dear ImGui calls
+work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`. The game's addresses are those of one
+build: check its code bytes before you hook or patch (`ml_hook` does), so the mod does nothing on another build.
+
 ## How it works
 
 - `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
   macOS lets it load the library.
-- The loader hooks `fopen` and, for the shovel, the site's step (only on the game build it knows: it checks
-  the code first).
+- The loader hooks `fopen` and the site's step (only on the game build it knows: it checks the code first),
+  and attaches to the game's Dear ImGui 1.92.9 context; `third_party/imgui` is that version. Code mods use the
+  loader's copy of Dear ImGui.
 - For data overrides: at start it makes an APFS clone of `data.pack` (instant, takes no extra disk
   space), appends the override files and a new index, and gives the game that copy when it opens `data.pack`.
   The copy is rebuilt only when an override file changes.
@@ -89,7 +104,7 @@ mods and the cache.
 ## Development
 
 ```sh
-./build.sh                                     # build/libdtmodloader.dylib
+./build.sh                                     # build/libdtmodloader.dylib, build/mods/
 clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c
 build/pack_test "<game>/data.pack" <mods dir> <cache dir>   # builds a pack with overrides, without the game
 DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
@@ -98,13 +113,15 @@ DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
 `re/xref.py` finds which functions of the game use a given text, the starting point for code mods.
 
 While the game runs, lines written to `~/Library/Application Support/Dirt Town/macloader/cmd.txt` are run on
-the next game step (`src/devcmd.c`): `dump +OFF N` dumps the site, `dev ARGS` reloads `build/libdtdev.dylib`
+the next game step (`src/devcmd.c`): `dump +OFF N` dumps the site, `ui` logs the game's Dear ImGui windows,
+`dev ARGS` reloads `build/libdtdev.dylib`
 (built from `dev/dev.c` by `./build.sh dev`) and calls it, for experiments without restarting the game.
 
 ## Thanks
 
 - [veilednet/DirtTownModLoader](https://github.com/veilednet/DirtTownModLoader), the Windows loader, for its
   documentation of the game's formats and its tools.
+- [Dear ImGui](https://github.com/ocornut/imgui) (MIT), in `third_party/imgui`.
 
 ## License
 

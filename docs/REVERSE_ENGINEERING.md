@@ -103,10 +103,37 @@ Edits made this way are saved with the site.
   `u32 tick`, `f32 x`, `f32 z`, `f32 y`, `f32 charge` (<= 0: the `[blast]` default), `u8 has_y`. The spot is
   `{double x, double y, double z, double z}`; options as set up at `0x1009fec6c`.
 
+## The game's UI
+
+The game draws its UI with Dear ImGui 1.92.9 (docking branch, SDL3 + SDL_GPU backends); its `IMGUI_CHECKVERSION`
+sizes (IO 3112, Style 1368, vertex 20, index 2) are those of the default config. `GImGui` is at `0x101329d10`,
+`EndFrame` at `0x100f8188c`. `src/ui.cpp` takes the context from `GImGui` and adds an `EndFramePre` context hook;
+in it any ImGui call works on the game's frame. Textures of one's own: `ImTextureData` + `RegisterUserTexture`,
+the game's backend uploads them.
+
+- In play the only ImGui windows are `balance`, `mission`, `dump` and `Debug##Default`. The tool belt's bar is
+  drawn straight into the foreground draw list. Its band: colour `0x73100e0c`, height u (66 px at 1205 px
+  display height), corner radius 0.178u, slot pitch 0.941u, separators white `0x24`; dashes white `0x38`, 0.0875u
+  long every 0.1765u, 0.096u inside the top and bottom edge; numbers white `0xbf`, 0.27u; the chosen slot is
+  1.276u wide, its tile white `0xf5`, 1.176u square, radius 0.14u, shadow `0x38000000` 0.072u down, dark ink
+  `0xff111111`. A machine's hint box above the belt has the band's colour, so the belt is found by its dashes.
+- The controls settings are the window `controls`, with no ImGui items in it (content size 0): the game draws
+  its list itself. The list comes from a fixed table of 104 controls at `0x1012a46c8`, 0x68 bytes each (id such
+  as `player.belt_camera`, name, description, group, default keys); several loops count to 104, so it takes no
+  new entry. Mods' own controls (`own.<item>.<control>`) exist only for seats of a mod's machine.
+
+## The aim
+
+`site + 0x9a0`: `double x, y, z`, the ground point the player aims at (where the spray can sprays). Found by
+looking for triples near the walker at ground height (`dev near`).
+
 ## The shovel
 
-`src/shovel.c` puts it together: an AppKit local event monitor (added on the first site step; at load AppKit
-is not up yet and the game crashes) takes key 9 and the left click; on the next site step the shovel thins
-the top layer of the cells in a 0.45 m disc 1.1 m ahead of the walker, or lays the same volume and material
-there as a cone. Not done: a slot 9 on the belt's bar and a hint on screen (the belt HUD and its hints are
-built inside the frame function `0x1005ea68c`).
+`examples/shovel` is a code mod. `shovel.c`: an AppKit local event monitor (added on the first site step; at
+load AppKit is not up yet) takes the left click while the shovel is in hand, the player is on foot, no window
+wants the mouse and the cursor is hidden (when it shows, the click is the game's: it takes the mouse back after
+Cmd+Tab). On the next site step the shovel thins the layers of the cells in a 0.45 m disc at the aim (ahead of
+the walker when the aim is over 6 m away), or lays the same volume and material there as a cone. Taking it up
+presses the game's "no tool" key 1, so the game puts its own tool away. `shovel_ui.cpp`: its key, slot 9 drawn
+as the game draws its slots, the game's chosen slot drawn as unchosen while the shovel is in hand, the aim mark,
+and the key field in the controls window's header.
