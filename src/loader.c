@@ -58,6 +58,8 @@ __attribute__((constructor)) static void start(void) {
     int r = ml_build_pack(g_pack, mods, cache, g_pack_copy, sizeof g_pack_copy);
     if (r <= 0) g_pack_copy[0] = 0;
     ml_log(r > 0 ? "data overrides on: %d file(s)" : r == 0 ? "no data overrides" : "data overrides off", r);
+    ml_devcmd_init(root);
+    ml_shovel_init();
 }
 
 static FILE *my_fopen(const char *p, const char *m) {

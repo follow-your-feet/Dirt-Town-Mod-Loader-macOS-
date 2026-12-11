@@ -13,9 +13,12 @@ they cannot do yet.
 
 - **Data overrides:** replace or add any file of the game's data (`data.pack`): settings, texts, machine
   files, sounds. Put the file in `mods/<your_mod>/override/<path in the game data>`.
+- **Shovel:** on foot, press **9** to take it up, then **left click**: the first click digs a small heap of
+  soil (about 0.06 m³) just ahead of you, the next lays it down again where you stand then. Press 1 to 8 to put
+  it away. There is no slot 9 on the belt's bar yet; `macloader.log` says what the shovel did.
 - Writes a log, `macloader.log`.
-- Planned: code mods (new tools, such as a shovel on tool belt slot 9). The groundwork is there: the loader can
-  find and patch the game's code (see [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)).
+- Code mods are built into the loader for now. How the game's code was mapped:
+  [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
 
 ## Install
 
@@ -72,7 +75,9 @@ your mod changes, never the whole game data.
 
 - `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
   macOS lets it load the library.
-- The loader hooks `fopen`. At start it makes an APFS clone of `data.pack` (instant, takes no extra disk
+- The loader hooks `fopen` and, for the shovel, the site's step (only on the game build it knows: it checks
+  the code first).
+- For data overrides: at start it makes an APFS clone of `data.pack` (instant, takes no extra disk
   space), appends the override files and a new index, and gives the game that copy when it opens `data.pack`.
   The copy is rebuilt only when an override file changes.
 
@@ -91,6 +96,10 @@ DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
 ```
 
 `re/xref.py` finds which functions of the game use a given text, the starting point for code mods.
+
+While the game runs, lines written to `~/Library/Application Support/Dirt Town/macloader/cmd.txt` are run on
+the next game step (`src/devcmd.c`): `dump +OFF N` dumps the site, `dev ARGS` reloads `build/libdtdev.dylib`
+(built from `dev/dev.c` by `./build.sh dev`) and calls it, for experiments without restarting the game.
 
 ## Thanks
 

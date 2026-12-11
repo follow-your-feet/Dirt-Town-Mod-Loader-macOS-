@@ -37,23 +37,76 @@ The belt is in the code, no data file describes a tool. Keys from `bindings.toml
 Functions using these names: `0x10073b880` (none, chain, drill), `0x1009b62d0` (dynamite), `0x1005ea68c`
 (camera), `0x1008ef2d0` (`belt_tool`).
 
-## Blasts: digging and grains
+## Finding things at run time
 
-`data/rock.toml` `[blast]` sets a dynamite blast: `crater_radius`, `crater_depth`, `soil_radius`, `soil_depth`,
-`spray_grains` (loose soil thrown out). A shovel needs the same two things on a small scale: take soil out of
-the ground, put grains down elsewhere.
+The site object (`Site*`, the running level) is the first argument of the site step `0x1009fe8f0`, which the
+loader hooks. `src/devcmd.c` runs commands from `macloader/cmd.txt` on each step; `dev ARGS` loads
+`build/libdtdev.dylib` afresh and calls its `ml_dev`, so experiments in C (`dev/dev.c`) need no restart.
+Fields were found by snapshotting memory, doing one thing in the game, snapshotting again and diffing.
+`lldb -p <pid>` attaches to the game too: a watchpoint on a value plus `bt` shows who writes it.
 
-- `0x100454fc0(toml, blast*, belt*, rock*)` reads `rock.toml`. Called from `0x1009b62d0` with the site:
-  `site + 0x5888` = `[blast]`, `site + 0x5900` = `[belt]`, `site + 0x10d04` = `[rock]`.
-  In `[blast]`: `+0x64` soil_radius, `+0x68` soil_depth.
-- `0x10085cad0(site, spot*, options*, s0 charge)` makes a crater: logs
-  `crater at %.1f %.1f %.1f %s: asked r %.2f d %.2f, used r %.2f d %.2f, ...` and
-  `crater spray: %zu grains of soil, ...`. Six callers.
+The game simulates only while its window has the focus; commands wait until then.
+
+## The site
+
+| offset | what |
+|---|---|
+| `+0x147c0` | `std::vector<Machine*>`: every machine and walker. A machine's name is a `std::string` at `+8` (`walker`, `delivered_truck_raptor`, ...) |
+| `+0x14b74` | int, index of the machine the local player controls; on foot it is their walker |
+| `+0x16274` | u32, the tick |
+| `+0x3700` | the map: the ground's columns (below) |
+| `+0x5888` | `rock.toml` `[blast]` |
+
+Walker (machine named `walker`): `+0x1480` position, `double x, y, z`; `+0x10f0` yaw, `float` radians, ahead
+is `(sin yaw, cos yaw)` in x, z.
+
+## The ground
+
+A grid of square cells, `site + 0x379c` metres each (0.25), `site + 0x378c` by `site + 0x3790` cells
+(512 x 512 on a 128 m map), the first cell at `site + 0x37ac`, `site + 0x37b0`. Cell index:
+`(floor(x / size) - x0) + w * (floor(z / size) - z0)`.
+
+Each cell has a column, 32 bytes:
+
+| offset | what |
+|---|---|
+| `+0x00` | float, bottom |
+| `+0x08` | u32, low 16 bits: looseness? (0xffff untouched, lower where a blast stirred it) |
+| `+0x0c` | u32, one material byte per layer (5 bits used) |
+| `+0x10` | float[4], layer thicknesses, bottom layer first |
+
+Untouched ground is one layer: on the empty map 30 m of material 12. Soil put down comes as more layers.
+Cells can hold stacked columns (overhangs) in pages; the ground's own column is used when there is none.
+`site + 0x3808` caches the surface height of each cell (bottom + layers).
+
+- `0x1005bb868(map, u32 cell, s0 below)` finds a stacked column: returns `{x0 id, w1 slot}`; `id < 0`: none,
+  use the ground's own.
+- `0x1005af098(map, u64 id)` returns the ground's own column of a cell.
+- `0x1005bba88(map, u64 id, u64 slot, const Col*)` sets a column. Queued: `0x1008298ec` applies the queue on
+  the site's next step, updates the height cache, redraws, and lets steep soil slump.
+- `0x1008547e8(site, s0 below, s1 thickness, w1 cell, x2 material)` lays a layer on a column (what a crater's
+  apron uses). There is no counterpart that takes soil away: thin the layer and set the column.
+- `0x100847864(site, s0 x, s1 z, s2 below)` returns the surface height; `0x1008477fc(site, x, z)` only the
+  height cache.
+
+Edits made this way are saved with the site.
+
+## Blasts
+
+`data/rock.toml` `[blast]` sets a dynamite blast.
+
+- `0x100454fc0(toml, blast*, belt*, rock*)` reads `rock.toml`: `site + 0x5888` = `[blast]`, `+0x5900` =
+  `[belt]`, `+0x10d04` = `[rock]`.
+- `0x10085cad0(site, spot*, options*, s0 charge)` makes a crater. Returns at once if `charge <= 0` or
+  `site + 0x15212` bit 0 is set. It does not write the ground itself: it queues column edits.
 - `0x1009fec44`: each tick the site runs its queued blasts, a vector at `site + 0x7400`, 0x18 bytes each:
-  `u32 tick` (run when equal to `site + 0x16274`), `f32 x`, `f32 z`, `f32 y`, `f32 charge` (<= 0: the
-  `[blast]` default), `u8 has_y` (else the ground height is used). The spot passed on is `{double x, double y,
-  double z, double z}`; the options struct is about 0x58 bytes (+0 `1.0f`, two bools at +0x34).
-- `0x1008477fc(site, s0 x, s1 z)` returns the ground height at x, z.
+  `u32 tick`, `f32 x`, `f32 z`, `f32 y`, `f32 charge` (<= 0: the `[blast]` default), `u8 has_y`. The spot is
+  `{double x, double y, double z, double z}`; options as set up at `0x1009fec6c`.
 
-Next: which calls inside the crater function cut the ground and which put the grains down, and where the
-player's position and aim are.
+## The shovel
+
+`src/shovel.c` puts it together: an AppKit local event monitor (added on the first site step; at load AppKit
+is not up yet and the game crashes) takes key 9 and the left click; on the next site step the shovel thins
+the top layer of the cells in a 0.45 m disc 1.1 m ahead of the walker, or lays the same volume and material
+there as a cone. Not done: a slot 9 on the belt's bar and a hint on screen (the belt HUD and its hints are
+built inside the frame function `0x1005ea68c`).

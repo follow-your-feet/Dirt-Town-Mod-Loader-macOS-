@@ -3,6 +3,7 @@
     objdump -d --no-show-raw-insn "Dirt Town" > dis.txt
     python3 xref.py "Dirt Town" dis.txt index        # writes dis.txt.xref (string -> functions), once
     python3 xref.py "Dirt Town" dis.txt find TEXT    # functions using strings that contain TEXT
+    python3 xref.py "Dirt Town" dis.txt strings ADDR # strings the function at ADDR uses
 
 A function start is a bl target. Strings are found by adrp + add pairs into __cstring.
 """
@@ -94,9 +95,19 @@ def find(dis, text):
                                               " ".join("%x" % x for x in fs[:6])))
 
 
+def strings_of(dis, func):
+    with open(dis + ".xref", "rb") as f:
+        index, _ = pickle.load(f)
+    for s, t, ats, fs in sorted(index, key=lambda x: min(x[2])):
+        if func in fs:
+            print("%r" % s[:110])
+
+
 if __name__ == "__main__":
     binary, dis, what = sys.argv[1:4]
     if what == "index":
         build(binary, dis)
+    elif what == "strings":
+        strings_of(dis, int(sys.argv[4], 16))
     else:
         find(dis, sys.argv[4])
