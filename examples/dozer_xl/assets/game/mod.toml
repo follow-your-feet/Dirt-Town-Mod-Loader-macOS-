@@ -1,0 +1,9 @@
+format = 2
+id = "dozer_xl"
+name = "Dozer XL"
+author = "Follow Your Feet"
+version = 1
+
+[[item]]
+id = "dozer_xl"
+file = "dozer_xl.toml"

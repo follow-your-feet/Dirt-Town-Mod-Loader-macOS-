@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <ctype.h>
+#include <zlib.h>
 
 static const uint8_t KEY[32] = {
     0x13, 0xd2, 0x7a, 0x8a, 0xdf, 0x02, 0x2f, 0x76, 0xca, 0xc1, 0x0a, 0x0a, 0x53, 0xbe, 0xc4, 0x44,
@@ -138,7 +139,37 @@ static char *slurp(const char *path, size_t *n) {
     return b;
 }
 
+static char g_game_pack[1024];   // the game's own data.pack, for ml_pack_read
+
+void *ml_pack_read(const char *name, size_t *n) {
+    FILE *f = fopen(g_game_pack, "rb");
+    if (!f) return NULL;
+    Index ix = {0};
+    uint64_t index_off;
+    Entry *e = read_index(f, &ix, &index_off) ? NULL : find(&ix, name);
+    uint8_t *raw = NULL, *b = e ? malloc(e->stored ? e->stored : 1) : NULL;
+    if (b && fseeko(f, (off_t)e->off, SEEK_SET) == 0 && fread(b, 1, e->stored, f) == e->stored) {
+        mask(b, e->stored, e->off);
+        if (!e->packed) { raw = b; b = NULL; }
+        else {
+            raw = malloc(e->raw ? e->raw : 1);
+            z_stream z = {.next_in = b, .avail_in = (uInt)e->stored, .next_out = raw, .avail_out = (uInt)e->raw};
+            int ok = inflateInit2(&z, -15) == Z_OK && inflate(&z, Z_FINISH) == Z_STREAM_END;
+            inflateEnd(&z);
+            if (!ok) { free(raw); raw = NULL; }
+        }
+        if (raw) *n = e->raw;
+    }
+    free(b);
+    fclose(f);
+    for (size_t i = 0; i < ix.n; i++) free(ix.e[i].name);   // ponytail: reads the index per call, fine for a few dozen files
+    free(ix.e);
+    if (!raw) ml_log("data.pack has no readable %s", name);
+    return raw;
+}
+
 int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, char *out, size_t out_n) {
+    snprintf(g_game_pack, sizeof g_game_pack, "%s", pack);
     struct stat ps;
     if (stat(pack, &ps)) return -1;
     char stamp[65536];

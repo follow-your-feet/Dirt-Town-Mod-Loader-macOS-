@@ -1,0 +1,344 @@
+# Dozer XL: the game's crawler dozer, 1.5 times as big and 10 times as strong (engine, hydraulics; the push and
+# the weight at the game's caps). Its model, rig, picture and sounds are the game's own, which dozer_xl.c takes
+# from data.pack at the game's start and scales: nothing of the game ships with this mod.
+name = "Dozer XL"
+
+[scripts]
+step = "dozer_xl_step.luau"
+
+# the grade hold's servo (dozer_xl_step.luau), the stock dozer's [arm] hold figures
+[tune]
+hold_gain = { value = 10, min = 0, max = 50 }
+hold_release = { value = 0.1, min = 0, max = 1 }
+
+[[body]]
+name = "chassis"
+part = "d5_body"
+mass = 100000   # weight grows with the strength (grip caps the push at about 2.25 times the weight); the game caps it at 100 t
+center_of_mass = [0, -0.72, 0]
+inertia_box = [1.35, 0.75, 2.7]
+friction = 0.6
+damping = { linear = 0.05, angular = 0.3 }
+hull = true
+shape = [
+  { box = [1.35, 0.2025, 2.7], at = [0, -0.5475, 0], grains = true },
+  { box = [0.9, 0.6075, 2.513], at = [0, 0.2625, 0.0375] },
+  { box = [0.825, 0.405, 1.17], at = [0, 1.275, 1.365] },
+  { box = [1.155, 1.23, 0.9375], at = [0, 2.1, -1.537] },
+  { box = [0.99, 1.23, 0.225], at = [0, 2.1, -0.375] },
+  { box = [0.78, 1.23, 0.1725], at = [0, 2.1, 0.0225] },
+  { box = [1.2, 0.255, 0.2625], at = [0, 3.075, -2.737] },
+  { box = [0.1725, 0.42, 0.975], at = [1.328, 1.425, -1.725] },
+  { box = [0.1725, 0.42, 0.975], at = [-1.328, 1.425, -1.725] },
+  { box = [1.425, 0.42, 0.285], at = [0, 0.96, -2.76] }
+]
+
+# the push frame, on the lift hinge
+[[body]]
+name = "frame"
+part = "d5_frame"
+origin = [0, -0.66, 1.197]
+mass = 2400
+friction = 0.6
+grains = true
+shape = [
+  { box = [0.1875, 0.225, 1.312], at = [1.057, -0.63, 2.285] },
+  { box = [0.1875, 0.225, 1.312], at = [-1.057, -0.63, 2.285] },
+  { box = [1.05, 0.21, 0.3], at = [0, -0.645, 3.897] }
+]
+
+# the blade, on a gimbal at the frame's end: angle, tilt and pitch; it cuts
+[[body]]
+name = "blade"
+part = "d5_yaw"
+origin = [0, -0.63, 4.257]
+mass = 2512
+cut = { sharpness = 0.02 }
+grains = true
+shape = [
+  { profile = [[-0.69, 0.705], [-0.42, 0.465], [0.06, 0.27], [0.57, 0.255], [1.11, 0.36]], width = 6.12, thickness = 0.15, at = [0, -0.63, 4.257] }
+]
+
+# positive lowers, as the dozer's lift lever does (Down is its positive end)
+[[joint]]
+name = "lift"
+kind = "hinge"
+parent = "chassis"
+child = "frame"
+at = [0, -0.66, 1.197]
+axis = [-1.0, 0.0, 0.0]
+min_deg = -16
+max_deg = 25
+
+[[joint]]
+name = "blade"
+kind = "gimbal"
+parent = "frame"
+child = "blade"
+at = [0, -0.63, 4.257]
+axes = [
+  { name = "angle", axis = [0.0, 1.0, 0.0], min_deg = -24, max_deg = 24 },
+  { name = "tilt", axis = [0.0, 0.0, -1.0], min_deg = -8.5, max_deg = 8.5 },
+  { name = "pitch", axis = [-1.0, 0.0, 0.0], min_deg = -6, max_deg = 6 },
+]
+
+[[seat]]
+name = "cab"
+body = "chassis"
+eye = [0, 3.375, -1.53]
+fov_deg = 80
+float = "float"
+chase_focus = { body = "chassis", at = [0.0, 0.0, 0.0], up = 2.25 }
+
+[[engine]]
+name = "engine"
+seat = "cab"
+start_s = 0.83
+idle_rpm = 800
+rated_rpm = 2200
+power = 1500000
+governor = { range = "range.position", range_rpm = [1300, 1800, 1800], load_rpm = 500, demand = "drive.push", demand_free = 0.3, demand_full = 0.75 }
+
+[[control]]
+name = "throttle"
+label = "Drive"
+kind = "axis"
+ends = ["back", "forward"]
+key = "W / S"
+pad = "-LS y"
+stick = "-left y"
+
+[[control]]
+name = "turn"
+label = "Steer"
+kind = "axis"
+ends = ["left", "right"]
+key = "D / A"
+pad = "LS x"
+stick = "left x"
+
+[[control]]
+name = "brake"
+label = "Brake"
+kind = "hold"
+key = "Space"
+
+[[control]]
+name = "horn"
+label = "Horn"
+kind = "hold"
+key = "M"
+
+[[control]]
+name = "lift"
+label = "Blade lift"
+kind = "axis"
+ends = ["raise", "lower"]
+key = "Down / Up"
+pad = "LB + RS y"
+stick = "right y"
+
+[[control]]
+name = "tilt"
+label = "Blade tilt"
+kind = "axis"
+ends = ["right", "left"]
+key = "Left / Right"
+pad = "LB + -RS x"
+stick = "-right x"
+
+[[control]]
+name = "angle"
+label = "Blade angle"
+kind = "axis"
+ends = ["left", "right"]
+key = "E / Q"
+pad = "d-pad left / d-pad right"
+stick = "right hat right / right hat left"
+
+[[control]]
+name = "pitch"
+label = "Blade pitch"
+kind = "axis"
+ends = ["back", "forward"]
+key = "Z / X"
+pad = "d-pad down / d-pad up"
+stick = "right hat up / right hat down"
+
+[[control]]
+name = "float"
+label = "Float"
+kind = "toggle"
+key = "N"
+pad = "B"
+stick = "right button 4"
+
+[[control]]
+name = "range"
+kind = "select"
+positions = [0.4, 0.7, 1.0]
+
+[[filter]]
+name = "travel"
+throttle = "throttle.value"
+steer = "turn.value"
+
+# The stock dozer's hydraulics, twice the force: lift 180 kN at the blade, pitch 140 kN, tilt 120 kN.
+[[ram]]
+name = "lift_ram"
+joint = "lift"
+pump = "pump"
+ask = "lift.value"
+rate_deg = 28.6
+force = 1800000
+lever = 3.06
+float_relief = 87000   # holds most of the frame and blade weight: float presses about 10 kN
+
+[[ram]]
+name = "angle_ram"
+joint = "blade.angle"
+pump = "pump"
+ask = "angle.value"
+rate_deg = 28.6
+force = 1400000
+lever = 2.55
+
+[[ram]]
+name = "tilt_ram"
+joint = "blade.tilt"
+pump = "pump"
+ask = "tilt.value"
+rate_deg = 22.9
+force = 1200000
+lever = 2.55
+
+[[ram]]
+name = "pitch_ram"
+joint = "blade.pitch"
+pump = "pump"
+ask = "pitch.value"
+rate_deg = 28.6
+force = 1400000
+lever = 1.2
+
+[[pump]]
+name = "pump"
+engine = "engine"
+
+# Hold grade (the game's own Hold grade key): the blade's cutting edge held at its height.
+[[grade_hold]]
+name = "hold"
+engine = "engine"
+body = "blade"
+edge = { body = "blade", across = [1, 0, 0], width = 6.12 }
+offset_max = 4.5
+releases = "float"
+[[track_pair]]
+name = "tracks"
+x = 1.62
+axle_y = -0.87
+stations = 8
+spacing = 0.6677
+radius = 0.6
+width = 1.26
+seat = 0.002
+friction = 1.0
+keyed = 1.0
+shear_gain = 1
+wear = 3
+flat_length = 0.6677
+longitudinal_friction = 2.25
+lateral_friction = 1.0
+rolling_resistance = 0.05
+compact_depth = 0.6
+
+[[hydrostatic_drive]]
+name = "drive"
+engine = "engine"
+tracks = "tracks"
+left = "travel.left"
+right = "travel.right"
+brake = "brake.value"
+rimpull = 2000000   # the game caps rimpull at 2 MN
+range = { share = "range.value" }
+top_speed = 2.6
+stroke_s = 0.52
+brake_rise_s = 0.1
+pivot_speed = 0.44
+turn_speed = 0.28
+load_sense = 1.0
+
+[[recovery]]
+body = "chassis"
+side = "rear"
+at = [0, -0.27, -3.513]
+
+[model]
+file = "dozer_xl.mesh"
+rig = "dozer_xl_rig.toml"
+axes = ["forward", "left", "up"]
+offset = [0, -1.47, 2.337]
+inside = ["cab_blade", "cab_console", "cab_dash", "cab_fittings", "cab_gaskets", "cab_headliner", "cab_key", "cab_needle", "cab_overhead", "cab_pedal", "cab_pillar", "cab_seat", "cab_storage", "cab_tiller"]
+lit = ["cab_needle"]
+color = [0.88, 0.62, 0.10]
+trim = [0.33, 0.34, 0.37]
+station_color = [0.16, 0.16, 0.17]
+
+[model.paint]
+hood = [0.88, 0.62, 0.10]
+cab = [0.88, 0.62, 0.10]
+fenders = [0.88, 0.62, 0.10]
+roof = [0.88, 0.62, 0.10]
+rear = [0.88, 0.62, 0.10]
+track_frames = [0.88, 0.62, 0.10]
+push_frame = [0.88, 0.62, 0.10]
+blade = [0.88, 0.62, 0.10]
+track_wheels = [0.88, 0.62, 0.10]
+
+[exhaust]
+part = "ext_exhaust"
+at = [-1.35, -0.405, 4.545]
+aim = [0.0, -0.7, 0.7]
+
+[[engine_voice]]
+name = "engine_voice"
+engine = "engine"
+gain = 0.25
+load_lift = 0.45
+cylinders = 6
+pipe_m = 1.4
+muffler_m = 0.7
+stack_m = 1.1
+knock = 1.0
+block_modes_hz = [520, 910, 1480, 2250, 3400]
+valves = 1.0
+turbo = 1.0
+spool_s = 1.0
+fan = 1.0
+wander = 0.012
+samples = [{ file = "engine_dozer_1.wav", rpm = 850 }, { file = "engine_dozer_2.wav", rpm = 966, at_rpm = 1300 }, { file = "engine_dozer_3.wav", rpm = 982, at_rpm = 1800 }, { file = "engine_dozer_4.wav", rpm = 1238 }]
+sample_gain = 1.38
+sample_load_db = 3.0
+start = { file = "dozer_start.wav", gain = 1.6, fade_s = 0.3 }
+
+[[pump_voice]]
+pump = "pump"
+relief = { file = "relief_valve_hiss.wav", gain = 2.9, pitch = 0.8 }
+
+[[track_voice]]
+speeds = { left = "drive.left_speed", right = "drive.right_speed" }
+hits = ["track_hit_1.wav", "track_hit_2.wav", "track_hit_3.wav", "track_hit_4.wav", "track_hit_5.wav", "track_hit_6.wav", "track_hit_7.wav", "track_hit_8.wav", "track_hit_9.wav", "track_hit_10.wav", "track_hit_11.wav", "track_hit_12.wav", "track_hit_13.wav", "track_hit_14.wav", "track_hit_15.wav", "track_hit_16.wav", "track_hit_17.wav", "track_hit_18.wav", "track_hit_19.wav", "track_hit_20.wav", "track_hit_21.wav", "track_hit_22.wav", "track_hit_23.wav", "track_hit_24.wav"]
+beds = [{ file = "track_bed_1.wav", speed = 0.5 }, { file = "track_bed_2.wav", speed = 1.0 }, { file = "track_bed_3.wav", speed = 1.6 }, { file = "track_bed_4.wav", speed = 2.4 }]
+hit_gain = 1.0
+bed_gain = 2.0
+bed_stretch = 1.25
+full_speed = 1.5
+pick_spread = 0.35
+pitch_spread = 0.075
+level_spread_db = 2.0
+
+[[horn]]
+control = "horn"
+file = "horn_2.wav"
+release_s = 3.71
+pitch = 0.9

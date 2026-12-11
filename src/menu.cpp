@@ -189,7 +189,8 @@ static void page(void) {
         bool on = names[i][0] != '_';
         char lib[300];
         snprintf(lib, sizeof lib, "%s.dylib", name);
-        bool code = exists(names[i], name, lib), data = exists(names[i], name, "override");
+        bool code = exists(names[i], name, lib), data = exists(names[i], name, "override") ||
+                                                    exists(names[i], name, "assets/game");   // an official mod a code mod writes
         ImGui::PushID(i);
         if (ImGui::Checkbox(name, &on)) {
             char from[1400], to[1400];

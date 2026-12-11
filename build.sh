@@ -23,7 +23,7 @@ for f in src/*.cpp; do
     clang++ -arch arm64 -std=c++17 -O2 -Wall -Wextra -DNDEBUG -fvisibility=hidden -Ithird_party/imgui -c "$f" \
         -o build/obj/$(basename "$f").o
 done
-clang++ -arch arm64 -dynamiclib -o build/libdtmodloader.dylib build/obj/*.o build/imgui/*.o -lobjc \
+clang++ -arch arm64 -dynamiclib -o build/libdtmodloader.dylib build/obj/*.o build/imgui/*.o -lobjc -lz \
     -framework CoreFoundation
 codesign -s - -f build/libdtmodloader.dylib
 
@@ -36,7 +36,7 @@ for dir in examples/*/; do
     flags="-arch arm64 -O2 -Wall -Wextra -DNDEBUG -fvisibility=hidden -Iinclude -Ithird_party/imgui"
     for f in "$dir"*.c; do [ -f "$f" ] && clang $flags -c "$f" -o "$out/$(basename "$f").o"; done
     for f in "$dir"*.cpp; do [ -f "$f" ] && clang++ $flags -std=c++17 -c "$f" -o "$out/$(basename "$f").o"; done
-    clang++ -arch arm64 -dynamiclib -undefined dynamic_lookup -o "$out/$name.dylib" "$out"/*.o -lobjc \
+    clang++ -arch arm64 -dynamiclib -undefined dynamic_lookup -o "$out/$name.dylib" "$out"/*.o -lobjc -lz \
         -framework CoreFoundation -framework CoreGraphics -framework ImageIO
     rm "$out"/*.o
     codesign -s - -f "$out/$name.dylib"

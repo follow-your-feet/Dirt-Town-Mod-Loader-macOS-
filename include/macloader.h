@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.5.0"
+#define ML_VERSION "0.6.0"
 
 // A mod's start function: ML_MOD_START(const char *dir) { ... }
 #define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start
@@ -27,6 +27,9 @@ extern "C" {
 
 // Writes a line to macloader.log.
 void ml_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// A file of the game's own data.pack (as the game ships it, without overrides), e.g. "machines/dozer.mesh": malloc'd,
+// its size in *n; NULL when it is not there. Free it.
+void *ml_pack_read(const char *name, size_t *n);
 // Load address slide of the game executable.
 uintptr_t ml_slide(void);
 // Writes bytes over the game's code. 0 on success.

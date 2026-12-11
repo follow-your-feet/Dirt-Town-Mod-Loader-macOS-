@@ -19,6 +19,11 @@ they cannot do yet.
   on the tool belt), then **left click** where you aim: the first click digs a small heap of soil (about
   0.06 m³), the next lays it down there. Press 1 to 8 to put it away. Its key can be changed in the game's
   controls settings, in the header next to "Shown".
+- **Example mod, Dozer XL** ([examples/dozer_xl](examples/dozer_xl)): the game's crawler dozer 1.5 times as
+  big and much stronger, as an extra machine in the station, with the dozer's speed ranges, blade functions,
+  Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
+  game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
+  of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
 - Writes a log, `macloader.log`.
 - How the game's code was mapped: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
 
@@ -32,7 +37,7 @@ they cannot do yet.
    installed; the app starts it if it is not running). If your game is not in Steam's default library, the app
    asks for its folder once.
 
-The app comes with the example mods (the shovel). In the game's main menu, **MAC MODS** (next to Quit) lists the
+The app comes with the example mods (the shovel, Dozer XL). In the game's main menu, **MAC MODS** (next to Quit) lists the
 loader's mods and opens the mods folder. Code mods switch on and off at once; data mods count from the next start,
 and the page offers to restart the game for them. Starting the game from Steam runs it without
 the loader, as always.
@@ -102,7 +107,8 @@ your mod changes, never the whole game data.
 Copy `examples/shovel` to `examples/<your_mod>`; `./build.sh install` builds every folder in `examples/` into
 `build/mods/<name>/<name>.dylib` and installs it. A mod starts in its `ML_MOD_START(const char *dir)` and uses
 the functions of [include/macloader.h](include/macloader.h): `ml_on_site_step`, `ml_on_frame` (Dear ImGui calls
-work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`. When the player switches the mod off,
+work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`, and `ml_pack_read` for a file of the
+game's own `data.pack` (examples/dozer_xl builds an official mod out of the game's files with it). When the player switches the mod off,
 the loader skips its step and frame functions and calls its `ML_MOD_SWITCHED(int on)`, if it has one, to stop
 the rest. The game's addresses are those of one
 build: check its code bytes before you hook or patch (`ml_hook` does), so the mod does nothing on another build.
