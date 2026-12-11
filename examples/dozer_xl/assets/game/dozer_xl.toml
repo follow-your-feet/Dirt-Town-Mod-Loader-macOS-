@@ -68,8 +68,8 @@ parent = "chassis"
 child = "frame"
 at = [0, -0.66, 1.197]
 axis = [-1.0, 0.0, 0.0]
-min_deg = -16
-max_deg = 25
+min_deg = -30   # the dozer's -16 to 25, widened
+max_deg = 40
 
 [[joint]]
 name = "blade"
@@ -79,7 +79,7 @@ child = "blade"
 at = [0, -0.63, 4.257]
 axes = [
   { name = "angle", axis = [0.0, 1.0, 0.0], min_deg = -24, max_deg = 24 },
-  { name = "tilt", axis = [0.0, 0.0, -1.0], min_deg = -8.5, max_deg = 8.5 },
+  { name = "tilt", axis = [0.0, 0.0, -1.0], min_deg = -20, max_deg = 20 },
   { name = "pitch", axis = [-1.0, 0.0, 0.0], min_deg = -6, max_deg = 6 },
 ]
 
