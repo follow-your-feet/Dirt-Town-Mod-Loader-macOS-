@@ -50,7 +50,8 @@ __attribute__((constructor)) static void start(void) {
     snprintf(cache, sizeof cache, "%s/cache", root);
     mkdir(root, 0755);
     mkdir(mods, 0755);
-    snprintf(path, sizeof path, "%s/macloader.log", root);
+    const char *log = getenv("ML_LOG");   // a second copy of the game (splitscreen) logs apart
+    snprintf(path, sizeof path, "%s/%s", root, log ? log : "macloader.log");
     g_log = fopen(path, "w");
     g_trace = getenv("DT_LOADER_TRACE") != NULL;
 

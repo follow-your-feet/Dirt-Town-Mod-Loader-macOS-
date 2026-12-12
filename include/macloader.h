@@ -37,6 +37,9 @@ int ml_write_code(uintptr_t at, const void *bytes, size_t n);
 // Hooks the game function at target (slid) whose first 16 bytes must equal expect; *original gets a function that
 // runs the original. 0 on success.
 int ml_hook(uintptr_t target, const uint8_t expect[16], void *replacement, void **original);
+// Points the game's imports of the C function name (e.g. "IOHIDManagerCopyDevices") at replacement; *original gets
+// the real function. For calls into system libraries and libsteam_api. Returns the number of slots rebound.
+int ml_rebind(const char *name, void *replacement, void **original);
 // fn runs after each step of the running site (the level being played, or the menu's); site is the game's Site*.
 // Site steps stop while the game's window is in the background.
 void ml_on_site_step(void (*fn)(uintptr_t site));

@@ -29,3 +29,38 @@ int ml_write_code(uintptr_t at, const void *bytes, size_t n) {
     sys_icache_invalidate((void *)at, n);
     return 0;
 }
+
+// Points the game's imports of a function (its __got slots) at a replacement: its calls into a system library or
+// libsteam_api go there. A code mod is opened too late for dyld's interposing, so this is how it wraps an import.
+#include <dlfcn.h>
+int ml_rebind(const char *name, void *replacement, void **original) {
+    void *target = dlsym(RTLD_DEFAULT, name);
+    if (!target) { ml_log("rebind %s: no such function", name); return 0; }
+    if (original) *original = target;
+    int n = 0;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h || h->filetype != MH_EXECUTE) continue;
+        uintptr_t slide = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
+        const struct load_command *lc = (const void *)(h + 1);
+        for (uint32_t c = 0; c < h->ncmds; c++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
+            if (lc->cmd != LC_SEGMENT_64) continue;
+            const struct segment_command_64 *seg = (const void *)lc;
+            const struct section_64 *s = (const void *)(seg + 1);
+            for (uint32_t k = 0; k < seg->nsects; k++, s++) {
+                if (strcmp(s->sectname, "__got") && strcmp(s->sectname, "__la_symbol_ptr")) continue;
+                void **slot = (void **)(s->addr + slide);
+                for (size_t j = 0; j < s->size / sizeof(void *); j++) {
+                    if (slot[j] != target) continue;
+                    mach_vm_address_t page = (mach_vm_address_t)&slot[j] & ~(mach_vm_address_t)(vm_page_size - 1);
+                    mach_vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+                    slot[j] = replacement;
+                    mach_vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ);
+                    n++;
+                }
+            }
+        }
+    }
+    ml_log("rebind %s: %d slot(s)", name, n);
+    return n;
+}

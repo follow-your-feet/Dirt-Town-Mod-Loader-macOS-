@@ -24,7 +24,14 @@ they cannot do yet.
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
-- Writes a log, `macloader.log`.
+- **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
+  a controller. Connect two controllers, pick a site and click **HOST** (German: SPIEL HOSTEN): the game's window takes the left
+  half of the screen and a second copy of the game opens on the right half and joins it, through the game's own
+  co-op over the Mac itself (no second Steam account, no internet). Player 1 plays with the first controller,
+  player 2 with the second. Quitting player 1 closes player 2 and puts player 1's window size back. Player 2
+  has its own settings and keys (copied from player 1's the first time) and shares player 1's mods. While it is
+  on, hosting with two controllers connected is local only: switch it off in MAC MODS to host friends online.
+- Writes a log, `macloader.log` (splitscreen's player 2: `macloader.player2.log`).
 - How the game's code was mapped: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
 
 ## Install
@@ -37,7 +44,7 @@ they cannot do yet.
    installed; the app starts it if it is not running). If your game is not in Steam's default library, the app
    asks for its folder once.
 
-The app comes with the example mods (the shovel, Dozer XL). In the game's main menu, **MAC MODS** (next to Quit) lists the
+The app comes with the example mods (the shovel, Dozer XL, splitscreen). In the game's main menu, **MAC MODS** (next to Quit) lists the
 loader's mods and opens the mods folder. Code mods switch on and off at once; data mods count from the next start,
 and the page offers to restart the game for them. Starting the game from Steam runs it without
 the loader, as always.
@@ -139,6 +146,8 @@ clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c
 build/pack_test "<game>/data.pack" <mods dir> <cache dir>   # builds a pack with overrides, without the game
 DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
 ```
+
+`DT_SPLIT_ALWAYS=1` starts splitscreen without two controllers.
 
 `re/xref.py` finds which functions of the game use a given text, the starting point for code mods.
 

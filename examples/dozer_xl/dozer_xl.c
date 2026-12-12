@@ -156,6 +156,8 @@ static void each_account(void (*fn)(const char *dir)) {
         if (e->d_name[0] < '0' || e->d_name[0] > '9' || e->d_name[strspn(e->d_name, "0123456789")]) continue;
         char mods[1400], dir[1500];
         snprintf(mods, sizeof mods, "%s/%s/mods", root, e->d_name);
+        struct stat st;
+        if (!lstat(mods, &st) && S_ISLNK(st.st_mode)) continue;   // splitscreen's player 2 shares player 1's mods
         mkdir(mods, 0755);
         snprintf(dir, sizeof dir, "%s/dozer_xl", mods);
         fn(dir);
