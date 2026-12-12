@@ -25,13 +25,19 @@ they cannot do yet.
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
-- **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): sit in a machine (a hauler, say), press
-  **F4**, drive a route, press **F4** again: the route is recorded with your speed at each point and drawn in the
-  world. **F5** sends the machine along it, also when you get out (on foot F5 takes the nearest machine): round and
-  round when the route's ends meet, otherwise there and back, turning forward at each end; **shift F5** drives it
-  once. **F6** stops it, **shift F6** hides the route. Aim at a route point on foot (it gets a ring) and press **F12**
-  for a stop there: *load* (waits until F5) or *unload* (tips the bed); **shift F12** removes the point. One route
-  for now.
+- **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): a road network of stakes that machines
+  drive on their own, also with nobody in the seat. In a machine, **F4** records: drive, and stakes are set behind you,
+  each stretch marked as driven forward or backed up (orange, with an arrow); **F4** again ends it, on a stake within
+  8 m if there is one, so loops close and roads join. **Shift F4** records stretches only this kind of machine may use
+  (a hauler's reverse spur to its tipping place). On foot, **0** takes the network tool: a click sets a stake joined to
+  the last one (or joins the stake aimed at; shift click starts a new chain), **F12** on a stake makes it a load or tip
+  stake or road again, on a stretch it changes which way it is backed up, **shift F12** removes it. In a machine,
+  **F12** picks the job (shuttle between the nearest load and tip stakes, or drive to one of them; the stake gets a
+  yellow ring) and **F5** starts it, by the shortest way, stopping where it changes gear. At a load stake it waits for
+  **F5**, or a hauler until its bed holds the tonnes set with **shift F12**; at a tip stake a hauler tips, rolls ahead
+  with the bed up so the rest slides off, and lowers it. On foot with the tool, **F5** sends the last machine to the
+  stake aimed at. **F6** stops, **shift F6** hides the stakes. Each site has its own network. Speeds and the default
+  load: `autopilot.toml` in the mod's folder.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left
