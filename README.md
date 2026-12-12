@@ -25,14 +25,16 @@ they cannot do yet.
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
-  a controller. Connect two controllers, pick a site and click **HOST** (German: SPIEL HOSTEN): the game's window takes the left
+  a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
+  the host buttons; there when two controllers were connected at the game's start): the game's window takes the left
   half of the screen and a second copy of the game opens on the right half and joins it, through the game's own
   co-op over the Mac itself (no second Steam account, no internet). Player 1 plays with the first controller,
   player 2 with the second (both connected before the game starts). Each copy reads its controller
   directly, past Steam Input. The machine camera zooms out to 3 times its distance instead of 1.25, as a half
   screen shows less. Quitting player 1 closes player 2 and puts player 1's window size back. Player 2
-  has its own settings and keys (copied from player 1's the first time) and shares player 1's mods. While it is
-  on, hosting with two controllers connected is local only: switch it off in MAC MODS to host friends online.
+  has its own settings and keys (copied from player 1's the first time) and shares player 1's mods. **HOST**
+  stays the game's own online hosting. With two controllers connected, player 1 reads only the first of them,
+  online too: switch the mod off in MAC MODS to play with the other one.
 - Writes a log, `macloader.log` (splitscreen's player 2: `macloader.player2.log`).
 - How the game's code was mapped: [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md).
 

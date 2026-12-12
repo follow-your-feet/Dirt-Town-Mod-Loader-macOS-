@@ -11,8 +11,8 @@
 // - Controllers: the IOKit HID calls SDL enumerates devices with drop the other player's gamepad. The GameController
 //   framework path is off (SDL_JOYSTICK_MFI=0), so every gamepad comes through IOKit.
 // - Both copies read their controller in the background (SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS).
-// The split starts when player 1 hosts a site with two gamepads connected at the game's start; quitting player 1
-// ends player 2.
+// The split starts from the mod's own "2 players" entry on a site's card (beside "host"), shown when two gamepads
+// were connected at the game's start; "host" stays the game's own online hosting. Quitting player 1 ends player 2.
 #include "macloader.h"
 #include <IOKit/hid/IOHIDManager.h>
 #include <crt_externs.h>
@@ -42,6 +42,7 @@ static int g_on = 1;          // switched on in MAC MODS
 
 static IOHIDManagerRef g_pads;   // our own view of the gamepads, to rank them
 
+static int g_armed;   // player 1 picked "2 players": the next listen socket is the split's
 static int g_split;   // two physical gamepads (or DT_SPLIT_ALWAYS): this copy plays with one of them
 
 static int is_pad(IOHIDDeviceRef d) {
@@ -180,13 +181,13 @@ static const char *my_name(void *self) {
 static void prepare_guest_home(void);
 static void start_guest(void);
 static void keep_window(void);
+static void zoom_out_further(void);
 
 static uint32_t (*real_listen)(void *, int, int, const void *);
 static uint32_t my_listen(void *self, int vport, int n, const void *opts) {
-    if (!g_on || g_guest || !g_split) {
-        if (g_on && !g_guest) ml_log("splitscreen: fewer than two gamepads, one player");
-        return real_listen(self, vport, n, opts);
-    }
+    if (!g_on || g_guest || !g_armed) return real_listen(self, vport, n, opts);
+    g_armed = 0;
+    zoom_out_further();
     uint8_t addr[32];
     loopback(addr);
     uint32_t h = ((listen_ip_t)ml_steam("SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP"))(self, addr, n, opts);
@@ -334,6 +335,66 @@ static void zoom_out_further(void) {
     ml_log("splitscreen: zoom out to 3x");
 }
 
+// The site card's buttons (game build 0.2.0): its builder fills a vector of {std::string label, int action, int}
+// (0x20 bytes), the card draws each with the game's button function. Ours is a copy of the "host" entry (action 2)
+// with our label; a click on it arms the split, then the game hosts as for "host".
+static const char *g_label = "2 players";   // "2 Spieler" on a German Mac (the system's language, as the loader's)
+typedef struct { char label[24]; int action, extra; } Entry;   // label: libc++ short string, its length in byte 23
+static void (*push_entry)(void *vec, Entry *e);
+static void (*real_build)(void **vec, void *site);
+static void my_build(void **vec, void *site) {
+    real_build(vec, site);
+    if (!g_on || !g_split) return;
+    Entry *host = NULL, *after = NULL;   // after the host entries: "host" (action 2), "host new" (3)
+    for (Entry *e = vec[0]; e < (Entry *)vec[1]; e++) {
+        if (e->action == 2) host = e;
+        if (e->action == 2 || e->action == 3) after = e;
+    }
+    if (!host) return;
+    size_t at = after + 1 - (Entry *)vec[0], n = strlen(g_label);
+    Entry ours = {{0}, 2, host->extra};
+    memcpy(ours.label, g_label, n);
+    ours.label[23] = (char)n;
+    push_entry(vec, &ours);
+    // moved there by its bytes: a libc++ string holds no pointer into itself
+    Entry *e = vec[0], last = ((Entry *)vec[1])[-1];
+    size_t count = (Entry *)vec[1] - e;
+    memmove(e + at + 1, e + at, (count - 1 - at) * sizeof *e);
+    e[at] = last;
+}
+static int (*real_button)(const char *, long, long, long, long, long, long, long, double, double, double, double,
+                          double, double, double, double);
+static int my_button(const char *label, long a, long b, long c, long d, long e, long f, long g, double f0, double f1,
+                     double f2, double f3, double f4, double f5, double f6, double f7) {
+    int hit = real_button(label, a, b, c, d, e, f, g, f0, f1, f2, f3, f4, f5, f6, f7);
+    if (hit && label && !strcmp(label, g_label)) {
+        g_armed = 1;
+        ml_log("splitscreen: 2 players picked");
+    }
+    return hit;
+}
+static void card_button(void) {
+    static const uint8_t build[16] = {0xff, 0x83, 0x03, 0xd1, 0xfc, 0x6f, 0x08, 0xa9,
+                                      0xfa, 0x67, 0x09, 0xa9, 0xf8, 0x5f, 0x0a, 0xa9};
+    static const uint8_t button[16] = {0xff, 0x83, 0x05, 0xd1, 0xef, 0x3b, 0x0c, 0x6d,
+                                       0xed, 0x33, 0x0d, 0x6d, 0xeb, 0x2b, 0x0e, 0x6d};
+    static const uint8_t push[4] = {0xf8, 0x5f, 0xbc, 0xa9};
+    CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+    char lang[16] = "";
+    if (langs && CFArrayGetCount(langs) > 0)
+        CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), lang, sizeof lang, kCFStringEncodingUTF8);
+    if (langs) CFRelease(langs);
+    if (!strncmp(lang, "de", 2)) g_label = "2 Spieler";
+    uintptr_t s = ml_slide();
+    if (memcmp((void *)(0x100c19a78 + s), push, 4) ||
+        ml_hook(0x100c1904c + s, build, (void *)my_build, (void **)&real_build) ||
+        ml_hook(0x100c52d9c + s, button, (void *)my_button, (void **)&real_button)) {
+        ml_log("splitscreen: site card not found, another game build?");
+        return;
+    }
+    push_entry = (void (*)(void *, Entry *))(0x100c19a78 + s);
+}
+
 static void frame(void) {
     if (g_place) place_window();
 }
@@ -356,18 +417,19 @@ ML_MOD_START(const char *dir) {
         setenv("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0", 1);
     }
     ml_rebind("SteamInternal_SteamAPI_Init", (void *)my_init, (void **)&real_init);
-    if (g_split) zoom_out_further();
     ml_rebind("IOHIDManagerCopyDevices", (void *)my_copy, (void **)&real_copy);
     ml_rebind("IOHIDManagerRegisterDeviceMatchingCallback", (void *)my_register, (void **)&real_register);
     ml_rebind("SteamAPI_ISteamUser_GetSteamID", (void *)my_steam_id, (void **)&real_steam_id);
     if (g_player == 0) {
         ml_rebind("SteamAPI_ISteamNetworkingSockets_CreateListenSocketP2P", (void *)my_listen, (void **)&real_listen);
         atexit(end_guest);
+        if (g_split) card_button();
     } else {
         unsetenv("DT_SPLIT_ROLE");
         ml_rebind("SteamAPI_ISteamNetworkingSockets_ConnectP2P", (void *)my_connect, (void **)&real_connect);
         ml_rebind("SteamAPI_ISteamFriends_GetPersonaName", (void *)my_name, (void **)&real_name);
         g_place = 1;
+        zoom_out_further();
     }
     ml_on_frame(frame);
     ml_log("splitscreen: player %d", g_player + 1);
