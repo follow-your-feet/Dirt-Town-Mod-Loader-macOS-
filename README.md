@@ -29,7 +29,8 @@ they cannot do yet.
   half of the screen and a second copy of the game opens on the right half and joins it, through the game's own
   co-op over the Mac itself (no second Steam account, no internet). Player 1 plays with the first controller,
   player 2 with the second (both connected before the game starts). Each copy reads its controller
-  directly, past Steam Input. Quitting player 1 closes player 2 and puts player 1's window size back. Player 2
+  directly, past Steam Input. The machine camera zooms out to 3 times its distance instead of 1.25, as a half
+  screen shows less. Quitting player 1 closes player 2 and puts player 1's window size back. Player 2
   has its own settings and keys (copied from player 1's the first time) and shares player 1's mods. While it is
   on, hosting with two controllers connected is local only: switch it off in MAC MODS to host friends online.
 - Writes a log, `macloader.log` (splitscreen's player 2: `macloader.player2.log`).

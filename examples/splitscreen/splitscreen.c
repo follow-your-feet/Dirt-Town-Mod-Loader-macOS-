@@ -319,6 +319,21 @@ static void place_window(void) {
     g_place = 0;
 }
 
+// A half screen shows less: the chase camera may zoom out to 3 times its distance instead of 1.25 (game build 0.2.0).
+// Two clamps hold the zoom: the mouse wheel's and the one on the zoom saved in the settings.
+static void zoom_out_further(void) {
+    static const struct { uintptr_t at; uint32_t was, now; } p[] = {
+        {0x1005ef3a0, 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
+        {0x100735440, 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
+    };
+    for (size_t i = 0; i < sizeof p / sizeof *p; i++) {
+        uintptr_t at = p[i].at + ml_slide();
+        if (*(uint32_t *)at != p[i].was) { ml_log("splitscreen: zoom clamp %lx not found, another game build?", (unsigned long)p[i].at); return; }
+    }
+    for (size_t i = 0; i < sizeof p / sizeof *p; i++) ml_write_code(p[i].at + ml_slide(), &p[i].now, 4);
+    ml_log("splitscreen: zoom out to 3x");
+}
+
 static void frame(void) {
     if (g_place) place_window();
 }
@@ -341,6 +356,7 @@ ML_MOD_START(const char *dir) {
         setenv("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0", 1);
     }
     ml_rebind("SteamInternal_SteamAPI_Init", (void *)my_init, (void **)&real_init);
+    if (g_split) zoom_out_further();
     ml_rebind("IOHIDManagerCopyDevices", (void *)my_copy, (void **)&real_copy);
     ml_rebind("IOHIDManagerRegisterDeviceMatchingCallback", (void *)my_register, (void **)&real_register);
     ml_rebind("SteamAPI_ISteamUser_GetSteamID", (void *)my_steam_id, (void **)&real_steam_id);
