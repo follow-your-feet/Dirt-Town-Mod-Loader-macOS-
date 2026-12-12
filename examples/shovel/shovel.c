@@ -1,7 +1,7 @@
 // The shovel, an example code mod: its key (9, see shovel_ui.cpp) takes it up, 1-8 put it away. On foot a left click digs a small
 // heap of soil where the player aims, the next click lays it down again where they aim then.
 //
-// Addresses are for Dirt Town 0.2.0 (5c25db8fe242), macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
+// Addresses are for the Dirt Town 0.2.x beta (UUID D1551B69), macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
 // found. On another build the loader does not run site steps, so the shovel stays off.
 //
 // The ground is a grid of columns (site + 0x3700, the "map"): each 32 bytes, a bottom, a material byte per layer
@@ -16,27 +16,22 @@
 #include <string.h>
 
 // functions (unslid)
-#define COL_FIND 0x1005bb868     // ColRef find(Map*, u32 cell, float below): a stacked column, id < 0: the ground's own
-#define COL_GROUND 0x1005af098   // Col *ground(Map*, u64 id): the ground's own column of a cell
-#define COL_SET 0x1005bba88      // void set(Map*, u64 id, u64 slot, const Col*): applied on the next step
-#define COL_LAY 0x1008547e8      // void lay(Site*, float below, float thickness, u32 cell, u64 material)
-#define SURFACE 0x100847864      // float surface(Site*, float x, float z, float below)
+#define COL_FIND 0x1005fe500     // ColRef find(Map*, u32 cell, float below): a stacked column, id < 0: the ground's own
+#define COL_GROUND 0x1005f1a10   // Col *ground(Map*, u64 id): the ground's own column of a cell
+#define COL_SET 0x1005fe720      // void set(Map*, u64 id, u64 slot, const Col*): applied on the next step
+#define COL_LAY 0x100899070      // void lay(Site*, float below, float thickness, u32 cell, u64 material)
+#define SURFACE 0x10088c0cc      // float surface(Site*, float x, float z, float below)
 // site fields
-#define MACHINES 0x147c0         // std::vector<Machine*>; each machine's name (std::string) at +8
-#define CONTROLLED 0x14b74       // int, the machine the local player controls: on foot their walker
 #define AIM 0x9a0               // double x, y, z: the ground point the player aims at
 #define MAP 0x3700
-#define CELL_SIZE 0x379c         // float, metres
-#define GRID_W 0x378c            // int cells
-#define GRID_H 0x3790
-#define GRID_X0 0x37ac           // int, the grid's first cell in x
-#define GRID_Z0 0x37b0
-#define PAGE_STRIDE 0x3794       // stacked columns: blocks of 32 x 32 cells, pages of 1024 columns
-#define PAGE_TABLE 0x38f0
-#define PAGES 0x3928
-// walker fields
-#define WALKER_POS 0x1480        // double x, y, z
-#define WALKER_YAW 0x10f0        // float, radians; ahead is (sin, cos) in x, z
+#define CELL_SIZE 0x37b4         // float, metres
+#define GRID_W 0x37a4            // int cells
+#define GRID_H 0x37a8
+#define GRID_X0 0x37c4           // int, the grid's first cell in x
+#define GRID_Z0 0x37c8
+#define PAGE_STRIDE 0x37ac       // stacked columns: blocks of 32 x 32 cells, pages of 1024 columns
+#define PAGE_TABLE 0x3908
+#define PAGES 0x3940
 
 // The shovel's size. ponytail: constants, a [shovel] table in a mod file once someone wants to tune them
 #define REACH 1.1f               // metres ahead of the player, when the aim is off
@@ -76,10 +71,8 @@ static Col col_get(uintptr_t site, ColRef r) {
 
 // The local player's walker when they are on foot, else 0.
 static uintptr_t walker(uintptr_t site) {
-    uintptr_t *b = *(uintptr_t **)(site + MACHINES), *e = *(uintptr_t **)(site + MACHINES + 8);
-    int i = *(int *)(site + CONTROLLED);
-    if (!b || i < 0 || i >= e - b || !b[i]) return 0;
-    return memcmp((char *)b[i] + 8, "walker", 6) == 0 ? b[i] : 0;   // the name, a short std::string, inline
+    uintptr_t m = ml_controlled(site);
+    return m && ml_is_walker(m) ? m : 0;
 }
 
 // Thins the top layer of every column in the disc, deepest in the middle. Returns the m3 taken.
@@ -127,11 +120,12 @@ static void lay(uintptr_t site, float x, float z, float m3) {
 static void use(uintptr_t site) {
     uintptr_t w = walker(site);
     if (!w) return;
-    double *p = (double *)(w + WALKER_POS), *aim = (double *)(site + AIM);
+    double p[3], *aim = (double *)(site + AIM);
+    ml_pose(w, p);
     float x = (float)aim[0], z = (float)aim[2];
     const char *where = "aim";
     if (hypotf(x - (float)p[0], z - (float)p[2]) > AIM_MAX) {
-        float yaw = *(float *)(w + WALKER_YAW);
+        float yaw = ml_yaw(w);
         x = (float)p[0] + REACH * sinf(yaw), z = (float)p[2] + REACH * cosf(yaw);
         where = "ahead, the aim is off";
     }

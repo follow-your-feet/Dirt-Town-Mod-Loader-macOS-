@@ -7,7 +7,8 @@ is back to normal.
 The game's own mods (the `mods` folder of your profile, format 2) keep working as before. This loader adds what
 they cannot do yet.
 
-> Early stage. Tested on Dirt Town 0.2.0 (5c25db8fe242), staging branch, macOS on Apple Silicon.
+> Early stage. Tested on the Dirt Town 0.2.x beta of 12 December 2026 (staging branch), macOS on Apple Silicon. Code
+> mods need the game build the loader knows; on another build they stay off and say so in the log.
 
 ## What it does
 
@@ -24,6 +25,13 @@ they cannot do yet.
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
+- **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): sit in a machine (a hauler, say), press
+  **F4**, drive a route, press **F4** again: the route is recorded with your speed at each point and drawn in the
+  world. **F5** sends the machine along it, also when you get out (on foot F5 takes the nearest machine): round and
+  round when the route's ends meet, otherwise there and back, turning forward at each end; **shift F5** drives it
+  once. **F6** stops it, **shift F6** hides the route. Aim at a route point on foot (it gets a ring) and press **F12**
+  for a stop there: *load* (waits until F5) or *unload* (tips the bed); **shift F12** removes the point. One route
+  for now.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left

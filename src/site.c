@@ -2,7 +2,7 @@
 // runs what the mods asked for there.
 #include "loader.h"
 
-#define SITE_STEP 0x1009fe8f0   // void step(Site*), Dirt Town 0.2.0
+#define SITE_STEP 0x100a441c0   // void step(Site*), Dirt Town 0.2.x beta (0.2.0: 0x1009fe8f0)
 static const uint8_t STEP_PROLOGUE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
                                           0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d};
 
@@ -17,6 +17,7 @@ void ml_on_site_step(void (*fn)(uintptr_t site)) {
 static void step(uintptr_t site) {
     static int ui;
     g_step(site);
+    ml_site_now = site, ml_site_age = 0;
     if (!ui) ui = ml_ui_attach();
     for (int i = 0; i < g_n; i++)
         if (ml_mod_on(g_owner[i])) g_fns[i](site);

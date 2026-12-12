@@ -72,6 +72,7 @@ __attribute__((constructor)) static void start(void) {
     ml_log(r > 0 ? "data overrides on: %d file(s)" : r == 0 ? "no data overrides" : "data overrides off", r);
     ml_devcmd_init(root);
     ml_site_init();
+    ml_camera_init();
     ml_load_mods(mods);
     ml_menu_init(mods, system_german());   // ponytail: the game's own language setting would be better
 }

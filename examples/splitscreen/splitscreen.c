@@ -320,12 +320,12 @@ static void place_window(void) {
     g_place = 0;
 }
 
-// A half screen shows less: the chase camera may zoom out to 3 times its distance instead of 1.25 (game build 0.2.0).
+// A half screen shows less: the chase camera may zoom out to 3 times its distance instead of 1.25 (game build 0.2.x beta).
 // Two clamps hold the zoom: the mouse wheel's and the one on the zoom saved in the settings.
 static void zoom_out_further(void) {
     static const struct { uintptr_t at; uint32_t was, now; } p[] = {
-        {0x1005ef3a0, 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
-        {0x100735440, 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
+        {0x1006352cc, 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
+        {0x10077c9a0, 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
     };
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) {
         uintptr_t at = p[i].at + ml_slide();
@@ -335,7 +335,7 @@ static void zoom_out_further(void) {
     ml_log("splitscreen: zoom out to 3x");
 }
 
-// The site card's buttons (game build 0.2.0): its builder fills a vector of {std::string label, int action, int}
+// The site card's buttons (game build 0.2.x beta): its builder fills a vector of {std::string label, int action, int}
 // (0x20 bytes), the card draws each with the game's button function. Ours is a copy of the "host" entry (action 2)
 // with our label; a click on it arms the split, then the game hosts as for "host".
 static const char *g_label = "2 players";   // "2 Spieler" on a German Mac (the system's language, as the loader's)
@@ -386,13 +386,13 @@ static void card_button(void) {
     if (langs) CFRelease(langs);
     if (!strncmp(lang, "de", 2)) g_label = "2 Spieler";
     uintptr_t s = ml_slide();
-    if (memcmp((void *)(0x100c19a78 + s), push, 4) ||
-        ml_hook(0x100c1904c + s, build, (void *)my_build, (void **)&real_build) ||
-        ml_hook(0x100c52d9c + s, button, (void *)my_button, (void **)&real_button)) {
+    if (memcmp((void *)(0x100c63728 + s), push, 4) ||
+        ml_hook(0x100c62cfc + s, build, (void *)my_build, (void **)&real_build) ||
+        ml_hook(0x100ca056c + s, button, (void *)my_button, (void **)&real_button)) {
         ml_log("splitscreen: site card not found, another game build?");
         return;
     }
-    push_entry = (void (*)(void *, Entry *))(0x100c19a78 + s);
+    push_entry = (void (*)(void *, Entry *))(0x100c63728 + s);
 }
 
 static void frame(void) {

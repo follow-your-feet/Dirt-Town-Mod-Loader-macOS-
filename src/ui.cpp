@@ -13,7 +13,7 @@ extern "C" {
 #include "loader.h"
 }
 
-#define GAME_GIMGUI 0x101329d10   // ImGuiContext *GImGui (unslid)
+#define GAME_GIMGUI 0x101381e50   // ImGuiContext *GImGui (unslid; 0.2.0: 0x101329d10)
 
 static ImGuiContext *g_ctx;
 static bool g_dump;
@@ -41,6 +41,7 @@ static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
             if (w->Active && strlen(now) + strlen(w->Name) + 2 < sizeof now) strcat(strcat(now, w->Name), ",");
         if (strcmp(now, last)) ml_log("ui: %s", strcpy(last, now));
     }
+    ml_disp_w = ctx->IO.DisplaySize.x, ml_disp_h = ctx->IO.DisplaySize.y, ml_site_age++;
     ml_menu_frame();
     for (int i = 0; i < g_n; i++)
         if (ml_mod_on(g_owner[i])) g_fns[i]();

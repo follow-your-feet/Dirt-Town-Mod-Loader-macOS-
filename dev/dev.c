@@ -250,5 +250,44 @@ void ml_dev(uintptr_t site, const char *args, LogFn log, uintptr_t slide) {
         log("near: walker at %.3f %.3f %.3f", p[0], p[1], p[2]);
         return;
     }
+    if (strcmp(args, "view") == 0) {   // the main loop's view, if the site lives in the main loop's frame
+        uint8_t b[0x40];
+        if (peek(site - 0xed80, b, sizeof b)) { log("view: unreadable"); return; }
+        double *d = (double *)b;
+        float *f = (float *)(b + 0x20);
+        log("view: site %lx pos %.2f %.2f %.2f yaw %.3f pitch %.3f fov %.2f roll %.3f", (unsigned long)site, d[0], d[1], d[2],
+            f[0], f[1], f[2], f[3]);
+        return;
+    }
+    if (strcmp(args, "mlist") == 0) {   // every machine: index, name, the walker's position and yaw fields
+        uint64_t v[2]; int ci = -1;
+        peek(site + 0x14b74, &ci, 4);
+        if (peek(site + 0x147c0, v, 16)) return;
+        for (int i = 0; i < (int)((v[1] - v[0]) / 8); i++) {
+            uint64_t m; double p[3]; float yaw; char name[64] = {0}; uint64_t s[3];
+            if (peek(v[0] + 8 * i, &m, 8) || peek(m + 8, s, 24)) continue;
+            if (((uint8_t *)s)[23] & 0x80) peek(s[0], name, s[1] < 63 ? s[1] : 63); else memcpy(name, s, 23);
+            peek(m + 0x1480, p, 24); peek(m + 0x10f0, &yaw, 4);
+            log("mlist: %d%s %llx %s at %.2f %.2f %.2f yaw %.3f", i, i == ci ? "*" : "", m, name, p[0], p[1], p[2], yaw);
+        }
+        return;
+    }
+    int mi;
+    if (sscanf(args, "msnap %d %511s", &mi, path) == 2) {   // machine mi's first 0x8000 bytes: floats, small ints
+        uint64_t v[2], m;
+        if (peek(site + 0x147c0, v, 16) || peek(v[0] + 8 * mi, &m, 8)) return;
+        static uint8_t b[0x8000];
+        memset(b, 0, sizeof b);
+        for (size_t c = 0; c < sizeof b; c += 0x1000) peek(m + c, b + c, 0x1000);
+        FILE *f = fopen(path, "w");
+        for (size_t o = 0; o + 4 <= sizeof b; o += 4) {
+            float x; int32_t n; memcpy(&x, b + o, 4); memcpy(&n, b + o, 4);
+            if (n >= -1 && n < 256) fprintf(f, "%zx i %d\n", o, n);
+            else if (x == x && fabsf(x) < 1e5f && fabsf(x) > 1e-4f) fprintf(f, "%zx f %.4f\n", o, x);
+        }
+        fclose(f);
+        log("dev: msnap %d %llx to %s", mi, m, path);
+        return;
+    }
     log("dev: site %lx slide %lx args '%s'", (unsigned long)site, (unsigned long)slide, args);
 }

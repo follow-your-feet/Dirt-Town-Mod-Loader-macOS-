@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.7.0"
+#define ML_VERSION "0.8.0"
 
 // A mod's start function: ML_MOD_START(const char *dir) { ... }
 #define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start
@@ -46,6 +46,19 @@ void ml_on_site_step(void (*fn)(uintptr_t site));
 // fn runs at the end of each of the game's frames, inside its Dear ImGui frame: Dear ImGui calls work there as in
 // the game's own UI. The game is built with Dear ImGui 1.92.9 (docking): build against third_party/imgui.
 void ml_on_frame(void (*fn)(void));
+
+// Machines of the running site (walkers too): the game's vector and its length; the one the local player controls (on
+// foot: their walker), 0 if none; a machine's position (x, y up, z) and yaw (ahead is sin, cos in x, z); whether it is
+// a walker. A machine's name is a std::string at +8.
+uintptr_t *ml_machines(uintptr_t site, size_t *n);
+uintptr_t ml_controlled(uintptr_t site);
+void ml_pose(uintptr_t machine, double out[3]);
+float ml_yaw(uintptr_t machine);
+int ml_is_walker(uintptr_t machine);
+
+// A world point (x, y up, z) on the screen, in ImGui's display coordinates, with the game's camera of this frame;
+// 0 when it is behind the camera or no camera was built yet.
+int ml_to_screen(const double world[3], float out[2]);
 
 #pragma GCC visibility pop
 #ifdef __cplusplus

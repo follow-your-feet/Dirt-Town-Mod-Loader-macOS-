@@ -14,6 +14,10 @@ void ml_restart(void);                         // quits the game and starts it a
 // Hooks the site's step (src/site.c): runs the mods' ml_on_site_step functions, the dev commands, and attaches to
 // the game's Dear ImGui once it is up.
 void ml_site_init(void);
+void ml_camera_init(void);
+extern uintptr_t ml_site_now;
+extern int ml_site_age;
+extern float ml_disp_w, ml_disp_h;
 // Dear ImGui in the game's frame (src/ui.cpp): attach once the game's context is up, 1 when attached.
 int ml_ui_attach(void);
 void ml_ui_dump_windows(void);

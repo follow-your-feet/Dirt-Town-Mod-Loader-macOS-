@@ -1,8 +1,17 @@
 # Reverse engineering notes
 
-Addresses are for **Dirt Town 0.2.0 (5c25db8fe242)**, macOS arm64, unslid (as `objdump` shows them). The
+Addresses are for the **Dirt Town 0.2.x beta (executable UUID D1551B69-4EFF-30CD-9403-95848B4AC4FB)**, macOS arm64,
+unslid (as `objdump` shows them); where a section says 0.2.0 (5c25db8fe242), its addresses are the older build's. The
 executable is stripped: functions have no names, they are found by the texts they use. At run time add
 `ml_slide()`.
+
+## A new build of the game
+
+`re/port.py` finds old addresses in the new build's disassembly by matching the code around them. From 0.2.0 to the
+0.2.x beta: the site step `0x1009fe8f0` became `0x100a441c0`, `GImGui` `0x101329d10` became `0x101381e50`, the
+site's machines `+0x147c0` became `+0x14140`, its controlled machine `+0x14b74` became `+0x144e4`, its tick
+`+0x16274` became `+0x15bd4`; the map's fields moved by 0x18 (cell size `+0x379c` to `+0x37b4`); machine vtables
+gained slots (position `0xb8` to `0xe0`, forward `0xf8` to `0x120`). The input record did not change.
 
 ## Tools
 
@@ -144,3 +153,35 @@ the walker when the aim is over 6 m away), or lays the same volume and material 
 presses the game's "no tool" key 1, so the game puts its own tool away. `shovel_ui.cpp`: its key, slot 9 drawn
 as the game draws its slots, the game's chosen slot drawn as unchosen while the shovel is in hand, the aim mark,
 and the key field in the controls window's header.
+
+## Machines
+
+Every machine (walkers too) is an object whose first word is its class's vtable; the classes share the slots
+(found from the minimap and the rig's script interface). `src/machine.c` has them for mods (`ml_pose`, `ml_yaw`).
+
+| slot | what |
+|---|---|
+| `0x18` | `step(machine, ctx, const Input *, dt)`: one tick with the driver's input record |
+| `0xe0` | position, `double x, y, z` (returned through x8) |
+| `0x120` | forward, `float x, y, z` returned in x0/x1; yaw = `atan2(x, z)` |
+
+`Input` is 0xe4 bytes; the game's input log names its fields (`"input throttle %.3f steer %.3f lift ..."`,
+`0x100b53af0`): `+0` throttle, `+4` steer (left > 0; on a hauler left turns the yaw down), `+8` lift (a hauler's bed),
+`+0xc` tilt, `+0x10` brake, `+0x14` handbrake, `+0x18` slew, `+0x1c` reach, `+0x20` lean, `+0x24` jack, `+0x28`
+winch, `+0x2c` outlet, `+0x30` track left, `+0x34` track right, `+0x38` range, `+0x3c` lever gain, `+0x44`
+rotator tilt, `+0x48` rotator turn, `+0x4c` gripper, `+0xd8` walk x, y. A machine steps with it whether or not
+anyone sits in it: the autopilot drives a hauler nobody sits in.
+
+The vtables are in `__DATA_CONST` (no RTTI); `examples/autopilot` takes them off the machines at run time and puts
+its own step in slot `0x18`. The rig (format-2 machines) is vtable step `0x10014acb8`.
+
+## The camera
+
+The main loop keeps the site in its own stack frame, and its view 0xed80 bytes below it: `double x, y, z, pad;
+float yaw, pitch, fov (degrees), roll`. The game builds a camera from a view and the screen size with
+`0x10065dce0` (position, forward, up, fov, width, height; for its labels) and projects a world point with
+`0x100069348` (`bool project(const Camera *, const double world[3], float screen[2])`, screen in pixels of the given
+size). `src/camera.c` does both with ImGui's display size: `ml_to_screen`.
+
+Track flags (`player.belt_flags`): eight tracks, one per colour, 0x38 bytes each, gates of 0x14 bytes (two poles'
+x, z); placing checks in `0x1002f7c0c`.
