@@ -10,13 +10,14 @@ say() { osascript -e "display alert \"Dirt Town Mod Loader\" message \"$1\"" >/d
 
 # The loader and the bundled mods, copied out of the app (installed or updated; a mod the player switched off,
 # _name, stays off). They are this app's own files: the quarantine flag of the download goes with the app.
+rm -f "$root/libdtmodloader.dylib"   # a new file: overwriting one a running game has mapped breaks its signature
 cp "$code/libdtmodloader.dylib" "$root/"
 xattr -d com.apple.quarantine "$root/libdtmodloader.dylib" 2>/dev/null
 for m in "$res"/mods/*(N/); do
     n=${m:t}
     [[ -d "$mods/_$n" ]] && continue
     mkdir -p "$mods/$n" && cp -R "$m/" "$mods/$n/"
-    [[ -f "$code/$n.dylib" ]] && cp "$code/$n.dylib" "$mods/$n/"
+    [[ -f "$code/$n.dylib" ]] && rm -f "$mods/$n/$n.dylib" && cp "$code/$n.dylib" "$mods/$n/"
     xattr -dr com.apple.quarantine "$mods/$n" 2>/dev/null
 done
 

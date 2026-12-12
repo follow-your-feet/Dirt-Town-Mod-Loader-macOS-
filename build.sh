@@ -50,6 +50,7 @@ if [ "$1" = install ]; then
         name=$(basename "$m")
         [ -d "$mods/_$name" ] && name="_$name"   # switched off in the game: stays off
         mkdir -p "$mods/$name"
+        rm -f "$mods/$name"/*.dylib   # a new file, not new bytes in one a running game has mapped (its signature breaks)
         cp -R "$m" "$mods/$name/"   # keeps the mod's settings (shovel.toml ...)
         echo "installed $mods/$name"
     done

@@ -11,7 +11,8 @@
 // - Controllers: the IOKit HID calls SDL enumerates devices with drop the other player's gamepad. The GameController
 //   framework path is off (SDL_JOYSTICK_MFI=0), so every gamepad comes through IOKit.
 // - Both copies read their controller in the background (SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS).
-// The split starts when player 1 enters a site with two gamepads connected; quitting player 1 ends player 2.
+// The split starts when player 1 hosts a site with two gamepads connected at the game's start; quitting player 1
+// ends player 2.
 #include "macloader.h"
 #include <IOKit/hid/IOHIDManager.h>
 #include <crt_externs.h>
@@ -41,7 +42,11 @@ static int g_on = 1;          // switched on in MAC MODS
 
 static IOHIDManagerRef g_pads;   // our own view of the gamepads, to rank them
 
+static int g_split;   // two physical gamepads (or DT_SPLIT_ALWAYS): this copy plays with one of them
+
 static int is_pad(IOHIDDeviceRef d) {
+    CFStringRef t = IOHIDDeviceGetProperty(d, CFSTR(kIOHIDTransportKey));
+    if (t && CFStringCompare(t, CFSTR("Virtual"), 0) == kCFCompareEqualTo) return 0;   // Steam Input's copies
     CFNumberRef p = IOHIDDeviceGetProperty(d, CFSTR(kIOHIDPrimaryUsagePageKey));
     CFNumberRef u = IOHIDDeviceGetProperty(d, CFSTR(kIOHIDPrimaryUsageKey));
     int page = 0, usage = 0;
@@ -85,7 +90,7 @@ static int pads(IOHIDDeviceRef d, int *rank) {
 
 // a device SDL may have: anything but a gamepad of the other player
 static int mine(IOHIDDeviceRef d) {
-    if (!g_on || !is_pad(d)) return 1;
+    if (!g_on || !g_split || !is_pad(d)) return 1;
     int rank;
     pads(d, &rank);
     return rank == g_player;
@@ -100,7 +105,13 @@ static CFSetRef my_copy(IOHIDManagerRef m) {
     IOHIDDeviceRef *ds = calloc((size_t)n + 1, sizeof *ds);
     CFSetGetValues(all, (const void **)ds);
     for (CFIndex i = 0; i < n; i++)
-        if (!mine(ds[i])) CFSetRemoveValue(keep, ds[i]);
+        if (is_pad(ds[i]) && g_split) {
+            CFStringRef name = IOHIDDeviceGetProperty(ds[i], CFSTR(kIOHIDProductKey));
+            char buf[128] = "?";
+            if (name) CFStringGetCString(name, buf, sizeof buf, kCFStringEncodingUTF8);
+            ml_log("splitscreen: player %d %s %s", g_player + 1, mine(ds[i]) ? "takes" : "leaves", buf);
+            if (!mine(ds[i])) CFSetRemoveValue(keep, ds[i]);
+        }
     free(ds);
     CFRelease(all);
     return keep;
@@ -124,6 +135,18 @@ static void my_register(IOHIDManagerRef m, IOHIDDeviceCallback fn, void *ctx) {
 }
 
 // ---- Steam
+
+// Steam Input wraps a controller into a virtual one that every copy of the game sees, and its init tells SDL (by
+// environment) to skip the real one. With two players each copy reads its own real controller instead.
+static int (*real_init)(const char *, void *);
+static int my_init(const char *versions, void *err) {
+    int r = real_init(versions, err);
+    if (g_split) {
+        setenv("SDL_GAMECONTROLLER_IGNORE_DEVICES", "", 1);
+        setenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "0", 1);
+    }
+    return r;
+}
 
 static void *ml_steam(const char *name) { return dlsym(RTLD_DEFAULT, name); }
 
@@ -160,7 +183,7 @@ static void keep_window(void);
 
 static uint32_t (*real_listen)(void *, int, int, const void *);
 static uint32_t my_listen(void *self, int vport, int n, const void *opts) {
-    if (!g_on || g_guest || (pads(NULL, NULL) < 2 && !getenv("DT_SPLIT_ALWAYS"))) {   // DT_SPLIT_ALWAYS: test without pads
+    if (!g_on || g_guest || !g_split) {
         if (g_on && !g_guest) ml_log("splitscreen: fewer than two gamepads, one player");
         return real_listen(self, vport, n, opts);
     }
@@ -310,9 +333,14 @@ ML_MOD_START(const char *dir) {
     const char *role = getenv("DT_SPLIT_ROLE");
     g_player = role && !strcmp(role, "guest");
     // read the controller in the background, every gamepad through IOKit, a window that stays when it loses focus
-    setenv("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1", 1);
-    setenv("SDL_JOYSTICK_MFI", "0", 1);
-    setenv("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0", 1);
+    g_split = pads(NULL, NULL) >= 2 || getenv("DT_SPLIT_ALWAYS");   // DT_SPLIT_ALWAYS: test without pads
+    ml_log("splitscreen: %d gamepad(s)%s", pads(NULL, NULL), g_split ? ", two players" : "");
+    if (g_split) {
+        setenv("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1", 1);
+        setenv("SDL_JOYSTICK_MFI", "0", 1);   // every gamepad through IOKit, where each copy keeps its own
+        setenv("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0", 1);
+    }
+    ml_rebind("SteamInternal_SteamAPI_Init", (void *)my_init, (void **)&real_init);
     ml_rebind("IOHIDManagerCopyDevices", (void *)my_copy, (void **)&real_copy);
     ml_rebind("IOHIDManagerRegisterDeviceMatchingCallback", (void *)my_register, (void **)&real_register);
     ml_rebind("SteamAPI_ISteamUser_GetSteamID", (void *)my_steam_id, (void **)&real_steam_id);
