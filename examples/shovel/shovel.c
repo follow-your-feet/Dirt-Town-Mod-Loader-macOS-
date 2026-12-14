@@ -144,10 +144,6 @@ static void use(uintptr_t site) {
 // Clicks, from the game's own event queue: an AppKit local monitor sees each event before SDL does and can
 // swallow it. Keys are read in src/shovel_ui.cpp, from Dear ImGui.
 #define EV_LEFT_DOWN 1
-#define EV_KEY_DOWN 10
-#define KEY_1 18   // macOS key code of "1"
-
-static id msg(id to, const char *sel) { return ((id (*)(id, SEL))objc_msgSend)(to, sel_registerName(sel)); }
 
 // CoreGraphics, deprecated but there: the game hides the pointer while it has the mouse (looking around). A click
 // while the pointer shows is the game's own, to take the mouse back after Cmd+Tab, or one in a menu.
@@ -165,23 +161,6 @@ static void watch_clicks(void) {
         objc_getClass("NSEvent"), sel_registerName("addLocalMonitorForEventsMatchingMask:handler:"), 1ull << EV_LEFT_DOWN,
         (id)handler);
     if (!monitor) ml_log("shovel: no event monitor, no clicks");
-}
-
-// ponytail: the default key of player.belt_none; read bindings.toml if someone rebinds it
-void shovel_hands_free(void) {
-    id app = msg((id)objc_getClass("NSApplication"), "sharedApplication"), win = msg(app, "keyWindow");
-    if (!win) return;
-    long num = ((long (*)(id, SEL))objc_msgSend)(win, sel_registerName("windowNumber"));
-    id one = ((id (*)(Class, SEL, const char *))objc_msgSend)(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), "1");
-    for (unsigned long type = EV_KEY_DOWN; type <= EV_KEY_DOWN + 1; type++) {   // down, then up (11)
-        typedef struct { double x, y; } Pt;
-        id ev = ((id (*)(Class, SEL, unsigned long, Pt, unsigned long, double, long, id, id, id, BOOL, unsigned short))objc_msgSend)(
-            objc_getClass("NSEvent"),
-            sel_registerName("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:"
-                             "charactersIgnoringModifiers:isARepeat:keyCode:"),
-            type, (Pt){0, 0}, 0, 0.0, num, (id)0, one, one, NO, KEY_1);
-        ((void (*)(id, SEL, id, BOOL))objc_msgSend)(app, sel_registerName("postEvent:atStart:"), ev, NO);
-    }
 }
 
 static void step(uintptr_t site) {

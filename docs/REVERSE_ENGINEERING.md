@@ -134,6 +134,13 @@ the game's backend uploads them.
   long every 0.1765u, 0.096u inside the top and bottom edge; numbers white `0xbf`, 0.27u; the chosen slot is
   1.276u wide, its tile white `0xf5`, 1.176u square, radius 0.14u, shadow `0x38000000` 0.072u down, dark ink
   `0xff111111`. A machine's hint box above the belt has the band's colour, so the belt is found by its dashes.
+- A tool's controls card at the bottom right (Next group Tab, Place a stick LMB, ..., under a line Minimize F1) is
+  drawn into the foreground draw list too, in the band's colour; its rows are added by `0x100c853c0(list, label,
+  key)`, the labels through the game's translation `0x100cc2070(const char *en)`, which returns the text for the
+  player's language (or `en`). Measured in belt heights u: 0.28u from the display's right and bottom edges, rows
+  0.52u apart, labels white 0.27u, keys dark 0.24u on white chips 0.36u high, radius 0.08u. `src/belt.cpp` draws
+  the mods' slots after the game's (`ml_belt_slot`) and a mod tool's card (`ml_hint`, the game's own card made
+  see-through under it), and offers the translation as `ml_tr`.
 - The main menu is the window `start screen` (children `register`, `chit`); its bar Settings / Mods / Quit is
   drawn into it: an axis-aligned gradient quad (top `0xffd0e7f0`, bottom `0xffb3d2df`, ImGui ABGR) with buttons
   framed in `0xff18232a`, 0.3 of a button's height apart, the strip 0.38 past the last one; the player's name tag

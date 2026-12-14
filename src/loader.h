@@ -21,6 +21,9 @@ extern float ml_disp_w, ml_disp_h;
 // Dear ImGui in the game's frame (src/ui.cpp): attach once the game's context is up, 1 when attached.
 int ml_ui_attach(void);
 void ml_ui_dump_windows(void);
+// The tool belt (src/belt.cpp): measured before the mods' frame functions, their slots drawn after them.
+void ml_belt_begin(void);
+void ml_belt_end(void);
 // The loader's page in the game's main menu (src/menu.cpp): its mods, switched on and off.
 void ml_menu_init(const char *mods, int german);
 void ml_menu_frame(void);   // logs the game's windows shown in the next frame

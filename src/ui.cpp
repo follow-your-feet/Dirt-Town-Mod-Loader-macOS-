@@ -43,8 +43,10 @@ static void end_frame_pre(ImGuiContext *ctx, ImGuiContextHook *) {
     }
     ml_disp_w = ctx->IO.DisplaySize.x, ml_disp_h = ctx->IO.DisplaySize.y, ml_site_age++;
     ml_menu_frame();
+    ml_belt_begin();
     for (int i = 0; i < g_n; i++)
         if (ml_mod_on(g_owner[i])) g_fns[i]();
+    ml_belt_end();
 }
 
 extern "C" int ml_ui_attach(void) {

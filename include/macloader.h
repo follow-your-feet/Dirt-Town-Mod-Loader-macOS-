@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.9.0"
+#define ML_VERSION "0.10.0"
 
 #ifdef __cplusplus
 #define ML_EXTERN_C extern "C"
@@ -73,6 +73,26 @@ float ml_ground(uintptr_t site, float x, float z);
 // Puts a machine of the site on the ground at x, z, facing yaw (as ml_yaw), as the game's summon and station do.
 // 0 on success; -1 when it is not this build, not a machine of the site, or the local player sits in it.
 int ml_place(uintptr_t site, uintptr_t machine, float x, float z, float yaw);
+// The game's tool belt in this frame (no belt: 0; in a machine, a menu): its band from x0, y0 to x1, y1 (in ImGui's
+// display coordinates, x1 past the mods' slots), its height u, and its colour (an ImU32), for HUDs in its style.
+typedef struct { float x0, y0, x1, y1, u; uint32_t color; } MlBelt;
+int ml_belt(MlBelt *out);
+// A slot of one's own on the belt, after the game's: call it each frame from an ml_on_frame function with the key
+// that takes the tool up ("9"), its icon (ml_icon) and whether it is in hand (then drawn chosen, and the game's own
+// slot as not). The loader draws the mods' slots in their keys' order, 1 to 9, 0.
+void ml_belt_slot(const char *key, void *icon, int chosen);
+// A PNG (white on clear, as the game's icons) as a Dear ImGui texture (an ImTextureData *); NULL if unreadable.
+void *ml_icon(const char *png_path);
+// A row of the controls card (the box of a tool's keys at the bottom right): call it each frame from an ml_on_frame
+// function while a mod's tool is in hand. The loader shows the rows in the game's style in place of the game's card,
+// while the belt shows; F1 minimizes it as the game's. key as the game writes them: "LMB", "Tab", "F".
+void ml_hint(const char *label, const char *key);
+// The game's own text for one of its English texts ("Place a stick", "Remove a stick (hold)"), in the language the
+// player chose; en itself when the game has none.
+const char *ml_tr(const char *en);
+// Presses the game's "no tool" key (1), so the game puts its tool away when a mod's tool is taken up. The mod sees
+// that 1 pressed too.
+void ml_tool_away(void);
 // Call it from an ml_on_frame function: the game gives the mouse pointer free for the next frame, as while one
 // types into a text field (no looking around, no clicks into the world; Dear ImGui gets the mouse). Each frame
 // the pointer is to stay free.

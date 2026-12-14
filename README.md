@@ -26,17 +26,19 @@ they cannot do yet.
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
 - **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): road networks of sticks and haul jobs that
-  machines work on their own, with nobody in the seat. **0** opens its window, with the mouse pointer free (hold the
-  **right mouse button** to look around). **Road networks**, each in its own colour: pick one to edit it in the world.
-  A click on the ground sets a stick (a faint one shows where), joined to the selected stick; a click on a stick
-  selects it or joins it to the selected one; shift click moves the selected stick; holding the button on a stick or
-  a stretch removes it. **Jobs**: "+ Haul material" adds one; under Settings it gets a load stick and an unload stick
-  (striped in the job's colour), each driven up to forward or backing up (it turns 10 m beyond the nearest network
-  stick and backs up from there), its machines, and the tonnes a hauler waits for at the load stick (or **Drive on**).
-  **Start** puts each machine at the load stick; it loads, drives over the networks by the shortest way to the
-  unload stick, tips, and comes back, waiting while another of the jobs' machines stands at the load stick.
-  **Pause** stops them where they are. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the mod's
-  folder.
+  machines work on their own, with nobody in the seat. **0** takes up its tool (slot 0 of the belt); it works as the
+  game's grade sticks: walk and look as ever, a stick shows where you aim, a **left click** sets it, joined to the
+  selected stick (on a stick: selects it or joins it), **F** selects none, **F held** on a stick or a stretch removes
+  it, **Tab** goes to the next network, **1** or any other tool puts it away. Its window shows beside that; hold
+  **Alt** to use it with the mouse pointer. **Road networks**, each in its own colour: one picked shows, for the
+  selected stick, how each of its stretches is driven, each way: forward, backing up, or not at all (arrows in the
+  world). **Jobs**: "+ Haul material" adds one, with a load stick and an unload stick (striped in the job's colour),
+  each driven up to forward or backing up, its machines, and the tonnes a hauler waits for at the load stick (or
+  **Drive on**). The two ways show beside the stretches in the job's colour. **Start** puts each machine at the
+  load stick; it loads, drives over the networks to the unload stick, tips, and comes back, waiting while another
+  of the job's machines stands at the load stick. A stick backed up to turns 10 m beyond the network stick nearest
+  it, unless the network's own stretches bring it there backing up. Each site has its own networks and jobs.
+  Speeds: `autopilot.toml` in the mod's folder.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left
@@ -132,7 +134,7 @@ Copy `examples/shovel` to `examples/<your_mod>`; `./build.sh install` builds eve
 `build/mods/<name>/<name>.dylib` and installs it. A mod starts in its `ML_MOD_START(const char *dir)` and uses
 the functions of [include/macloader.h](include/macloader.h): `ml_on_site_step`, `ml_on_frame` (Dear ImGui calls
 work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`, and `ml_pack_read` for a file of the
-game's own `data.pack` (examples/dozer_xl builds an official mod out of the game's files with it). When the player switches the mod off,
+game's own `data.pack` (examples/dozer_xl builds an official mod out of the game's files with it). A tool of one's own goes on the belt with `ml_belt_slot` (icon from `ml_icon`), its keys into a controls card in the game's style with `ml_hint`, and `ml_tool_away` puts the game's tool away. When the player switches the mod off,
 the loader skips its step and frame functions and calls its `ML_MOD_SWITCHED(int on)`, if it has one, to stop
 the rest. The game's addresses are those of one
 build: check its code bytes before you hook or patch (`ml_hook` does), so the mod does nothing on another build.

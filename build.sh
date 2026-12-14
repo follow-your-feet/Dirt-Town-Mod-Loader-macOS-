@@ -24,7 +24,7 @@ for f in src/*.cpp; do
         -o build/obj/$(basename "$f").o
 done
 clang++ -arch arm64 -dynamiclib -o build/libdtmodloader.dylib build/obj/*.o build/imgui/*.o -lobjc -lz \
-    -framework CoreFoundation
+    -framework CoreFoundation -framework CoreGraphics -framework ImageIO
 codesign -s - -f build/libdtmodloader.dylib
 
 # Code mods: examples/<name>/*.c *.cpp -> build/mods/<name>/<name>.dylib, with its assets/. The loader's API and

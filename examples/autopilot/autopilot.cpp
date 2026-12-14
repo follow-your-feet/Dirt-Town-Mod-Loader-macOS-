@@ -1,12 +1,14 @@
 // Autopilot, a code mod: road networks of sticks, and haul jobs that machines work on their own over them.
 //
-// Key 0 opens its window, with the mouse pointer free (hold the right button to look around). There:
-// - Road networks, each in its colour: pick one to edit it in the world. A click on the ground sets a stick, joined to
-//   the selected one; a click on a stick selects it, or joins it to the selected one; shift click on the ground moves
-//   the selected stick there; holding the button on a stick or a stretch removes it.
+// A tool in slot 0 of the belt, used as the game's grade sticks: on foot, a stick goes where the player aims, a left
+// click sets it, joined to the selected stick; F held removes one, Tab goes to the next network. Its window shows
+// beside that (Alt held gives it the mouse pointer):
+// - Road networks, each in its colour. One picked: its name and colour, and for the selected stick how each of its
+//   stretches is driven, each way: forward, backing up, or not at all.
 // - Jobs. "Haul material": a load stick and an unload stick, striped in the job's colour, each driven up to forward
 //   or backing up; the machines; the load in tonnes a hauler waits for. Started, each machine is put at the load stick
-//   and shuttles: loads, drives over the networks to the unload stick, tips, drives back.
+//   and shuttles: loads, drives over the networks to the unload stick, tips, drives back. The two ways show in the
+//   job's colour beside the stretches while the tool is in hand.
 // Each site has its own networks and jobs (autopilot-<site>.txt); the site's name comes from the game's own log.
 //
 // Dirt Town 0.2.x beta, macOS arm64; docs/REVERSE_ENGINEERING.md, "Machines", says how it was found. Every machine
@@ -120,8 +122,11 @@ static float ground(float x, float z, float fallback) {
 
 // ---- the site's networks and jobs: autopilot-<site>.txt ----
 
+static int g_ver;   // counts changes: the route previews are planned again when it moves
+
 static void save(void) {
     char p[1200];
+    g_ver++;
     if (!g_site_name[0]) return;
     snprintf(p, sizeof p, "%s/autopilot-%s.txt", g_dir, g_site_name);
     FILE *f = fopen(p, "w");
@@ -309,7 +314,8 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick *from, const 
         for (int k = b; k != a && n < MAX_NODES; k = g_from[k]) seq[n++] = k;
         while (n--) add_way(d, nodes[seq[n]].x, nodes[seq[n]].z, g_from_rev[seq[n]]);
     }
-    if (to.back) {   // turn beyond the stick before it (the network's, else one 12 m short), then back up
+    if (to.back && d.np > 1 && d.path[d.np - 1].rev) add_way(d, to.x, to.z, 1);   // backing already: on in
+    else if (to.back) {   // turn beyond the stick before it (the network's, else one 12 m short), then back up
         Way last = d.path[d.np - 1];
         float bx = b >= 0 ? nodes[b].x : last.x, bz = b >= 0 ? nodes[b].z : last.z;
         float ux = bx - to.x, uz = bz - to.z, l = hypotf(ux, uz);
@@ -331,6 +337,26 @@ static float stick_yaw(const Stick &s, const Stick &other) {
     float fx = b >= 0 ? nodes[b].x : other.x, fz = b >= 0 ? nodes[b].z : other.z;
     float yaw = atan2f(s.x - fx, s.z - fz);
     return s.back ? wrap(yaw + (float)M_PI) : yaw;
+}
+
+// A job's two ways as a machine on it drives them: load to unload and back. 0 each where the networks do not join.
+static Way g_prev[MAX_JOBS][2][MAX_PATH];
+static int g_nprev[MAX_JOBS][2], g_prev_ver = -1;
+
+static void preview(void) {
+    if (g_prev_ver == g_ver) return;
+    g_prev_ver = g_ver;
+    static Drive d;
+    for (int j = 0; j < nj; j++)
+        for (int k = 0; k < 2; k++) {
+            const Stick &from = jobs[j].st[k], &to = jobs[j].st[!k];
+            g_nprev[j][k] = 0;
+            if (!from.set || !to.set) continue;
+            if (plan(d, from.x, from.z, stick_yaw(from, to), &from, to)) {
+                memcpy(g_prev[j][k], d.path, sizeof(Way) * d.np);
+                g_nprev[j][k] = d.np;
+            }
+        }
 }
 
 // ---- driving ----
@@ -363,7 +389,15 @@ static void leg(Drive &d, int phase) {   // on from the stick it stands at to th
     if (!plan(d, (float)p.x, (float)p.z, ml_yaw(d.m), &from, to)) {
         snprintf(d.status, sizeof d.status, "no road between the sticks");
         d.np = 0, d.replan = 1;
+        ml_log("autopilot: %s: no road from the %s stick", j.name, phase == TO_UNLOAD ? "load" : "unload");
+        return;
     }
+    // ponytail: the way logged in full, while driving the networks is new; drop once it is proven
+    char w[600];
+    int n = 0;
+    for (int k = 0; k < d.np && n < (int)sizeof w - 32; k++)
+        n += snprintf(w + n, sizeof w - n, " %.0f,%.0f%s", d.path[k].x, d.path[k].z, d.path[k].rev ? "R" : "");
+    ml_log("autopilot: %s to the %s stick, yaw %.2f:%s", j.name, phase == TO_UNLOAD ? "unload" : "load", ml_yaw(d.m), w);
 }
 
 static void arrived(Drive &d) {
@@ -465,6 +499,11 @@ static void drive(Drive &d, uint8_t *in) {
             if (rev) throttle = -throttle;
             snprintf(d.status, sizeof d.status, "%s %s  %.0f km/h", rev ? "backing to" : "to",
                      d.phase == TO_LOAD ? "load" : "unload", v * 3.6f);
+            static int tick;   // ponytail: a line every 2 s while the network driving is new; drop once it is proven
+            if (tick++ % 120 == 0)
+                ml_log("autopilot: %s at %.1f %.1f yaw %.2f, point %d of %d (%.1f %.1f%s), aim %.1f %.1f, err %.2f, "
+                       "steer %.2f, throttle %.2f, %.1f m/s", j.name, x, z, y, d.i, d.np, d.path[d.i].x, d.path[d.i].z,
+                       rev ? " R" : "", tx, tz, err, steer, throttle, v);
         }
     } else if (!d.replan && (d.phase == TO_LOAD || d.phase == TO_UNLOAD)) arrived(d);   // planned where it stands
     float tl = clampf(throttle - steer, -1, 1), tr = clampf(throttle + steer, -1, 1), hb = hold ? 1.0f : 0.0f;
@@ -541,13 +580,15 @@ static void work(Drive &d) {
 
 // ---- the site: its name from the game's own log, run.<time>.<pid>.log, "site '<name>' loaded in ..." ----
 
-static int g_tool, g_net = -1, g_sel = -1, g_job_tool = -1, g_job_stick;   // tool 1: editing network g_net; 2: a stick
+// The tool: g_net the network sticks go into; g_sel the selected stick; g_place 1 or 2: the next click places job g_job's
+// load or unload stick.
+static int g_net, g_sel = -1, g_place, g_job = -1;
 
 static void switch_site(const char *name) {
     if (!strcmp(name, g_site_name)) return;
     snprintf(g_site_name, sizeof g_site_name, "%s", name);
     load();
-    g_tool = 0, g_sel = -1;
+    g_sel = -1, g_place = 0, g_net = 0, g_job = -1;
     ml_log("autopilot: site %s, %d networks, %d sticks, %d jobs", g_site_name, nnet, nn, nj);
 }
 
@@ -605,11 +646,55 @@ static void load_settings(void) {
 }
 
 #ifndef AP_SELFTEST
-// ---- the window and the sticks over the world, in Dear ImGui at the end of each of the game's frames ----
+// ---- the tool: slot 0 of the belt, its controls card, its window, the sticks over the world ----
+// Dear ImGui at the end of each of the game's frames. Taken up with 0 on foot, it works as the game's grade sticks:
+// the player walks and looks as ever, a stick goes where they aim, a left click sets it. The window shows beside
+// that; Alt held gives it the mouse pointer.
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 
-extern "C" bool CGEventSourceButtonState(int32_t state, uint32_t button);   // CoreGraphics
-static int g_open, g_show = 1, g_gear = -1;
-static int g_press = -1, g_press_k, g_press_done;   // what the left button went down on: 0 ground, 1 stick, 2 stretch
+extern "C" int CGCursorIsVisible(void);   // CoreGraphics, deprecated but there: hidden while the game has the mouse
+#define AIM 0x9a0       // site: double x, y, z, the ground point the player aims at (docs, "The aim")
+#define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
+#define HOVER 1.2f      // m: a stick this near the aim is the one aimed at; a stretch within 1 m
+#define HOLD 0.6f       // s: F held this long removes
+#define KEY_F 3         // macOS key codes
+#define KEY_TAB 48
+
+static int g_on, g_show = 1, g_view;   // g_on: in hand; g_view: 0 the lists, 1 network g_net, 2 job g_job
+static int g_foot, g_typing, g_ignore_1;   // g_ignore_1: frames the "1" ml_tool_away pressed is no tool taken up
+static volatile int g_click, g_tab, g_f_down;   // from the event monitor; it and the frame run on the main thread
+static double g_f_since;
+static int g_f_kind, g_f_k, g_f_done;  // what F went down on: 0 nothing, 1 a stick, 2 a stretch
+static void *g_icon;
+static bool g_de;
+static const char *tr(const char *en, const char *de) { return g_de ? de : en; }
+
+// Clicks, F and Tab while the tool is in hand on foot, from the game's own event queue: an AppKit local monitor sees
+// each event before SDL does and swallows these, so the game does not use them for its own "no tool" (F, use) or belt
+// (Tab, swap). A click while the pointer shows (Alt held, a menu) is not the tool's.
+static void watch_events(void) {
+    id (^handler)(id) = ^id(id ev) {
+        if (!g_on || !g_foot || g_typing) return ev;
+        unsigned long type = ((unsigned long (*)(id, SEL))objc_msgSend)(ev, sel_registerName("type"));
+        if (type == 1) {
+            if (CGCursorIsVisible()) return ev;
+            g_click = 1;
+            return (id)0;
+        }
+        unsigned short key = ((unsigned short (*)(id, SEL))objc_msgSend)(ev, sel_registerName("keyCode"));
+        if (key != KEY_F && key != KEY_TAB) return ev;
+        bool repeat = type == 10 && ((bool (*)(id, SEL))objc_msgSend)(ev, sel_registerName("isARepeat"));
+        if (type == 10 && !repeat) (key == KEY_TAB ? g_tab : g_f_down) = 1;
+        if (type == 11 && key == KEY_F) g_f_down = 0;
+        return (id)0;
+    };
+    id m = ((id (*)(Class, SEL, unsigned long long, id))objc_msgSend)(
+        objc_getClass("NSEvent"), sel_registerName("addLocalMonitorForEventsMatchingMask:handler:"),
+        (1ull << 1) | (1ull << 10) | (1ull << 11), (id)handler);
+    if (!m) ml_log("autopilot: no event monitor, no clicks");
+}
 
 static ImU32 col(const float c[3], float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(c[0], c[1], c[2], a)); }
 
@@ -621,25 +706,91 @@ static bool screen(float x, float y, float z, ImVec2 &out) {
     return true;
 }
 
-// The ground under the mouse pointer: along the camera's ray through it to where it first goes below the ground.
-static bool pick(ImVec2 mouse, float out[3]) {
-    double o[3], d[3];
-    float s[2] = {mouse.x, mouse.y};
-    if (!g_site || !ml_screen_ray(s, o, d)) return false;
-    double lo = 0;
-    for (double t = 0.5; t < 800; t += 0.25 + t * 0.01) {
-        double x = o[0] + d[0] * t, y = o[1] + d[1] * t, z = o[2] + d[2] * t;
-        if (y > ground((float)x, (float)z, -1e9f)) { lo = t; continue; }
-        for (int k = 0; k < 12; k++) {   // between lo above and t below
-            double m = (lo + t) / 2;
-            if (o[1] + d[1] * m > ground((float)(o[0] + d[0] * m), (float)(o[2] + d[2] * m), -1e9f)) lo = m;
-            else t = m;
-        }
-        out[0] = (float)(o[0] + d[0] * t), out[2] = (float)(o[2] + d[2] * t);
-        out[1] = ground(out[0], out[2], (float)(o[1] + d[1] * t));
-        return true;
+// Where the player aims, on the ground: the game's aim, or 2 m ahead of them when it is stale.
+static bool aim(float out[3]) {
+    if (!g_site || !g_foot) return false;
+    double p[3], *a = (double *)(g_site + AIM);
+    ml_pose(g_cur, p);
+    float x = (float)a[0], z = (float)a[2];
+    if (!(hypotf(x - (float)p[0], z - (float)p[2]) <= AIM_MAX)) {
+        float yaw = ml_yaw(g_cur);
+        x = (float)p[0] + 2 * sinf(yaw), z = (float)p[2] + 2 * cosf(yaw);
     }
-    return false;
+    out[0] = x, out[2] = z, out[1] = ground(x, z, (float)p[1]);
+    return true;
+}
+
+// The stick aimed at (1), else the stretch (2), else nothing (0).
+static void aimed(const float at[3], int *kind, int *k) {
+    float best = HOVER;
+    *kind = 0, *k = -1;
+    for (int i = 0; i < nn; i++) {
+        float d = dxz(nodes[i].x, nodes[i].z, at[0], at[2]);
+        if (d < best) best = d, *kind = 1, *k = i;
+    }
+    if (*kind) return;
+    best = 1;
+    for (int i = 0; i < nl; i++) {
+        const Node &a = nodes[links[i].a], &b = nodes[links[i].b];
+        float dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+        float t = l2 > 0 ? clampf(((at[0] - a.x) * dx + (at[2] - a.z) * dz) / l2, 0, 1) : 0;
+        float d = dxz(a.x + dx * t, a.z + dz * t, at[0], at[2]);
+        if (d < best) best = d, *kind = 2, *k = i;
+    }
+}
+
+static int ordinal(int i) {   // a stick's number in its network, as the window and the world show it
+    int n = 1;
+    for (int k = 0; k < i; k++) n += nodes[k].net == nodes[i].net;
+    return n;
+}
+
+static void put_away(void) { g_on = 0, g_place = 0, g_click = g_tab = g_f_down = 0; }
+
+// The tool's keys, as the grade sticks': a click sets a stick at the aim, joined to the selected one; on a stick it
+// selects it, or joins it to the selected one; shift click moves the selected one there. F short: none selected; held
+// on a stick or a stretch: removes it. Tab: the next network. Placing a job's stick, a click sets that.
+static void use(const float at[3], int hk, int hi) {
+    if (g_tab) {
+        g_tab = 0, g_sel = -1, g_place = 0;
+        if (nnet) g_net = (g_net + 1) % nnet;
+        else g_net = add_net(), save();
+    }
+    if (g_click) {
+        g_click = 0;
+        if (g_place && g_job >= 0 && g_job < nj) {
+            Stick &s = jobs[g_job].st[g_place - 1];
+            s.x = at[0], s.y = at[1], s.z = at[2], s.set = 1;
+            g_place = 0;
+        } else if (hk == 1) {
+            if (g_sel == hi) g_sel = -1;
+            else join(g_sel, hi), g_sel = hi, g_net = nodes[hi].net;
+        } else if (ImGui::GetIO().KeyShift && g_sel >= 0)
+            nodes[g_sel].x = at[0], nodes[g_sel].y = at[1], nodes[g_sel].z = at[2];
+        else if (nn < MAX_NODES) {
+            if (g_net >= nnet) g_net = add_net();
+            if (g_net < 0) return;
+            nodes[nn] = {at[0], at[1], at[2], g_net};
+            join(g_sel, nn);
+            g_sel = nn++;
+        }
+        save();
+    }
+    static int was;
+    double now = ImGui::GetTime();
+    if (g_f_down && !was) g_f_since = now, g_f_kind = hk, g_f_k = hi, g_f_done = 0;
+    if (g_f_down && !g_f_done && g_f_kind && now - g_f_since > HOLD) {
+        if (g_f_kind == 2) del_link(g_f_k);
+        else {
+            if (g_sel == g_f_k) g_sel = -1;
+            else if (g_sel > g_f_k) g_sel--;
+            del_node(g_f_k);
+        }
+        g_f_done = 1;
+        save();
+    }
+    if (!g_f_down && was && !g_f_done) g_sel = -1;
+    was = g_f_down;
 }
 
 static ImU32 shade(const float c[3], float f, float a) {
@@ -650,8 +801,7 @@ static ImU32 shade(const float c[3], float f, float a) {
 // shadow on the ground, marking tape in its colour round the top with a tail of it. Striped (a job's stick): bands
 // of the colour and white all the way up. ponytail: drawn over the picture, so a hill does not hide it; in the world
 // would mean the game's renderer. Returns its half width on screen, 0 when it is not in view.
-static float stake(ImDrawList *dl, float x, float y, float z, const float c[3], bool striped, float a, ImVec2 *base,
-                   ImVec2 *top) {
+static float stake(ImDrawList *dl, float x, float y, float z, const float c[3], bool striped, float a, ImVec2 *top) {
     static const float WOOD[3] = {0.80f, 0.64f, 0.43f}, WHITE[3] = {0.96f, 0.96f, 0.94f};
     ImVec2 b0, t0;
     if (!screen(x, y, z, b0) || !screen(x, y + POLE, z, t0)) return 0;
@@ -660,10 +810,9 @@ static float stake(ImDrawList *dl, float x, float y, float z, const float c[3], 
     ImVec2 u((t0.x - b0.x) / h, (t0.y - b0.y) / h), ax(-u.y * w, u.x * w);   // up the stake; across it, half its width
     auto at = [&](float t) { return ImVec2(b0.x + (t0.x - b0.x) * t, b0.y + (t0.y - b0.y) * t); };
     dl->AddEllipseFilled(b0, ImVec2(w * 3, w * 1.1f), IM_COL32(0, 0, 0, (int)(80 * a)));
-    const int bands = striped ? 8 : 1;
-    for (int i = 0; i < bands + 1; i++) {   // the wood (or the stripes), then the tape round the top
+    const int bands = striped ? 8 : 2;
+    for (int i = 0; i < bands; i++) {   // the wood and the tape round the top, or the stripes
         float t0_ = striped ? (float)i / bands : i ? 0.78f : 0, t1 = striped ? (float)(i + 1) / bands : i ? 0.94f : 1;
-        if (striped && i == bands) break;
         const float *k = striped ? (i % 2 ? WHITE : c) : i ? c : WOOD;
         ImVec2 p0 = at(t0_), p1 = at(t1);
         dl->AddQuadFilled(ImVec2(p0.x - ax.x, p0.y - ax.y), p0, p1, ImVec2(p1.x - ax.x, p1.y - ax.y), shade(k, 1.12f, a));
@@ -674,118 +823,149 @@ static float stake(ImDrawList *dl, float x, float y, float z, const float c[3], 
     dl->AddTriangleFilled(ImVec2(r0.x + ax.x, r0.y + ax.y), ImVec2(r1.x + ax.x, r1.y + ax.y), tip, shade(c, 0.95f, a));
     dl->AddQuad(ImVec2(b0.x - ax.x, b0.y - ax.y), ImVec2(b0.x + ax.x, b0.y + ax.y), ImVec2(t0.x + ax.x, t0.y + ax.y),
                 ImVec2(t0.x - ax.x, t0.y - ax.y), IM_COL32(35, 28, 20, (int)(150 * a)), 1);
-    if (base) *base = b0;
     if (top) *top = t0;
     return w;
 }
 
-static float seg_dist2(ImVec2 p, ImVec2 a, ImVec2 b) {
-    float dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
-    float t = l2 > 0 ? clampf(((p.x - a.x) * dx + (p.y - a.y) * dy) / l2, 0, 1) : 0;
-    float ex = a.x + dx * t - p.x, ey = a.y + dy * t - p.y;
-    return ex * ex + ey * ey;
+static void ring(ImDrawList *dl, float x, float y, float z, float grow, ImU32 c, float thick) {
+    ImVec2 a, b;
+    if (screen(x, y + POLE * 0.5f, z, b) && screen(x, y, z, a)) dl->AddCircle(b, fabsf(b.y - a.y) + grow, c, 0, thick);
 }
 
-static void draw(ImDrawList *dl, int *hover_kind, int *hover_k) {
-    ImVec2 mouse = ImGui::GetIO().MousePos, a, b;
-    float best = 14 * 14;
+// An arrow along a to b at t of the way: filled driven forward, an outline backed up.
+static void arrow(ImDrawList *dl, ImVec2 a, ImVec2 b, float t, ImU32 c, bool back) {
+    ImVec2 d(b.x - a.x, b.y - a.y);
+    float len = sqrtf(d.x * d.x + d.y * d.y);
+    if (len < 30) return;
+    d = ImVec2(d.x / len * 7, d.y / len * 7);
+    ImVec2 m(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t), p(m.x + d.x, m.y + d.y);
+    ImVec2 l(m.x - d.x - d.y * 0.8f, m.y - d.y + d.x * 0.8f), r(m.x - d.x + d.y * 0.8f, m.y - d.y - d.x * 0.8f);
+    if (back) dl->AddTriangle(p, l, r, c, 2);
+    else dl->AddTriangleFilled(p, l, r, c);
+}
+
+static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi) {
+    ImVec2 a, b;
     for (int i = 0; i < nn; i++) nodes[i].y = ground(nodes[i].x, nodes[i].z, nodes[i].y);
-    for (int i = 0; i < nl; i++) {   // stretches on the ground; an arrow the way one is backed up
+    // the stretches on the ground; arrows where one is not driven forward both ways: one per way it is driven
+    for (int i = 0; i < nl; i++) {
         const Link &l = links[i];
         const Node &na = nodes[l.a], &nb = nodes[l.b];
         if (!screen(na.x, na.y + 0.3f, na.z, a) || !screen(nb.x, nb.y + 0.3f, nb.z, b)) continue;
-        ImU32 c = col(nets[na.net].col, 0.85f);
-        dl->AddLine(a, b, c, 3);
-        ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
-        if (l.g[0] == 2 || l.g[1] == 2) {
-            ImVec2 d = l.g[0] == 2 ? ImVec2(b.x - a.x, b.y - a.y) : ImVec2(a.x - b.x, a.y - b.y);
-            float len = sqrtf(d.x * d.x + d.y * d.y);
-            if (len > 20) {
-                d = ImVec2(d.x / len * 8, d.y / len * 8);
-                dl->AddTriangleFilled(ImVec2(m.x + d.x, m.y + d.y), ImVec2(m.x - d.x - d.y * 0.7f, m.y - d.y + d.x * 0.7f),
-                                      ImVec2(m.x - d.x + d.y * 0.7f, m.y - d.y - d.x * 0.7f), c);
-            }
-        }
-        float dx = m.x - mouse.x, dy = m.y - mouse.y;
-        if (g_tool == 1 && na.net == g_net && dx * dx + dy * dy < best) best = dx * dx + dy * dy, *hover_kind = 2, *hover_k = i;
+        ImU32 c = l.g[0] || l.g[1] ? col(nets[na.net].col, 0.85f) : IM_COL32(150, 150, 150, 160);
+        dl->AddLine(a, b, c, g_on && hk == 2 && hi == i ? 5 : 3);
+        if (l.g[0] == 1 && l.g[1] == 1) continue;
+        if (l.g[0]) arrow(dl, a, b, 0.4f, c, l.g[0] == 2);
+        if (l.g[1]) arrow(dl, b, a, 0.4f, c, l.g[1] == 2);
     }
-    float best_stick = 1e9f;   // a stick before a stretch: within 14 px of it (more for a near, wide one)
+    // the jobs' ways, in their colour, each beside the stretches on its own side: there and back run side by side
+    if (g_on)
+        for (int j = 0; j < nj; j++)
+            for (int k = 0; k < 2; k++)
+                for (int q = 1; q < g_nprev[j][k]; q++) {
+                    const Way &p = g_prev[j][k][q - 1], &r = g_prev[j][k][q];
+                    float dx = r.x - p.x, dz = r.z - p.z, l = hypotf(dx, dz);
+                    if (l < 0.1f) continue;
+                    float ox = -dz / l * 0.9f, oz = dx / l * 0.9f;
+                    if (screen(p.x + ox, ground(p.x + ox, p.z + oz, 0) + 0.35f, p.z + oz, a) &&
+                        screen(r.x + ox, ground(r.x + ox, r.z + oz, 0) + 0.35f, r.z + oz, b)) {
+                        dl->AddLine(a, b, col(jobs[j].col, r.rev ? 0.95f : 0.7f), 2);
+                        if (q == g_nprev[j][k] / 2 || r.rev) arrow(dl, a, b, 0.5f, col(jobs[j].col, 1), r.rev);
+                    }
+                }
     for (int i = 0; i < nn; i++) {
         const Node &n = nodes[i];
-        float w = stake(dl, n.x, n.y, n.z, nets[n.net].col, false, 1, &a, &b);
-        if (!w || g_tool != 1 || n.net != g_net) continue;
-        float d2 = seg_dist2(mouse, a, b), r = w + 14;
-        if (d2 < r * r && d2 < best_stick) best_stick = d2, *hover_kind = 1, *hover_k = i;
+        float w = stake(dl, n.x, n.y, n.z, nets[n.net].col, false, 1, &b);
+        if (w && g_on && n.net == g_net) {
+            char t[8];
+            snprintf(t, sizeof t, "%d", ordinal(i));
+            dl->AddText(ImVec2(b.x + w + 3, b.y - 14), IM_COL32(255, 255, 255, 220), t);
+        }
     }
     for (int i = 0; i < nj; i++)
         for (int s = 0; s < 2; s++) {
             Stick &st = jobs[i].st[s];
             if (!st.set) continue;
             st.y = ground(st.x, st.z, st.y);
-            stake(dl, st.x, st.y, st.z, jobs[i].col, true, 1, 0, 0);
-            if (screen(st.x, st.y + POLE, st.z, b)) {
-                char t[64];
-                snprintf(t, sizeof t, "%s %s%s", jobs[i].name, s ? "UNLOAD" : "LOAD", st.back ? " (backing up)" : "");
-                dl->AddText(ImVec2(b.x + 8, b.y - 8), col(jobs[i].col, 1), t);
-            }
+            if (!stake(dl, st.x, st.y, st.z, jobs[i].col, true, 1, &b)) continue;
+            char t[64];
+            snprintf(t, sizeof t, "%s %s%s", jobs[i].name, s ? tr("UNLOAD", "ABLADEN") : tr("LOAD", "LADEN"),
+                     st.back ? tr(" (backing up)", " (rückwärts)") : "");
+            dl->AddText(ImVec2(b.x + 8, b.y - 8), col(jobs[i].col, 1), t);
         }
-    if (g_open)   // the planned ways
-        for (int i = 0; i < nd; i++)
-            for (int k = 1; k < drives[i].np; k++) {
-                const Way &p = drives[i].path[k - 1], &q = drives[i].path[k];
-                if (screen(p.x, ground(p.x, p.z, 0) + 0.5f, p.z, a) && screen(q.x, ground(q.x, q.z, 0) + 0.5f, q.z, b))
-                    dl->AddLine(a, b, col(jobs[drives[i].job].col, q.rev ? 0.9f : 0.5f), q.rev ? 4 : 2);
-            }
-    if (g_tool == 1 && g_sel >= 0 && g_sel < nn && screen(nodes[g_sel].x, nodes[g_sel].y + POLE * 0.5f, nodes[g_sel].z, b) &&
-        screen(nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, a))
-        dl->AddCircle(b, fabsf(b.y - a.y) + 8, IM_COL32(255, 255, 255, 230), 0, 3);   // the selected stick ringed
-    if (*hover_kind == 1 && screen(nodes[*hover_k].x, nodes[*hover_k].y + POLE * 0.5f, nodes[*hover_k].z, b) &&
-        screen(nodes[*hover_k].x, nodes[*hover_k].y, nodes[*hover_k].z, a))
-        dl->AddCircle(b, fabsf(b.y - a.y) + 4, IM_COL32(255, 255, 255, 140), 0, 2);
-    if (*hover_kind == 2) {
-        const Node &na = nodes[links[*hover_k].a], &nb = nodes[links[*hover_k].b];
-        if (screen((na.x + nb.x) / 2, (na.y + nb.y) / 2 + 0.3f, (na.z + nb.z) / 2, b))
-            dl->AddCircle(b, 9, IM_COL32(255, 255, 255, 160), 0, 2);
+    if (!g_on) return;
+    if (g_sel >= 0 && g_sel < nn) ring(dl, nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, 8, IM_COL32(255, 255, 255, 230), 3);
+    if (hk == 1 && !g_place) ring(dl, nodes[hi].x, nodes[hi].y, nodes[hi].z, 4, IM_COL32(255, 255, 255, 150), 2);
+    if (g_f_down && g_f_kind && !g_f_done) {   // F held: how long until it removes
+        ImVec2 d = ImGui::GetIO().DisplaySize, c(d.x / 2, d.y / 2);
+        float f = clampf((float)(ImGui::GetTime() - g_f_since) / HOLD, 0, 1);
+        dl->PathArcTo(c, 14, (float)-M_PI / 2, (float)(-M_PI / 2 + f * 2 * M_PI), 32);
+        dl->PathStroke(IM_COL32(255, 80, 60, 230), 4.0f);
     }
+    if (!have_at || (hk == 1 && !g_place)) return;
+    // the stick a click sets, half seen, and the stretch it joins with
+    bool job = g_place && g_job >= 0 && g_job < nj;
+    const float *c = job ? jobs[g_job].col : g_net < nnet ? nets[g_net].col : PALETTE[nnet % 8];
+    bool moving = !job && ImGui::GetIO().KeyShift && g_sel >= 0;
+    stake(dl, at[0], at[1], at[2], c, job, 0.5f, 0);
+    if (!job && !moving && g_sel >= 0 && screen(nodes[g_sel].x, nodes[g_sel].y + 0.3f, nodes[g_sel].z, a) &&
+        screen(at[0], at[1] + 0.3f, at[2], b))
+        dl->AddLine(a, b, col(c, 0.5f), 3);
 }
 
-// The left button in the world, with a tool out: a click sets, selects or joins; held on a stick or stretch, removes.
-static void world_mouse(int hover_kind, int hover_k, const float at[3], bool have_at) {
-    ImGuiIO &io = ImGui::GetIO();
-    if (ImGui::IsMouseClicked(0)) g_press = hover_kind, g_press_k = hover_k, g_press_done = 0;
-    if (g_press < 0) return;
-    if (g_tool == 1 && g_press > 0 && !g_press_done && ImGui::IsMouseDown(0) && io.MouseDownDuration[0] > 0.6f) {
-        if (g_press == 1) {
-            if (g_sel == g_press_k) g_sel = -1;
-            else if (g_sel > g_press_k) g_sel--;
-            del_node(g_press_k);
-        } else del_link(g_press_k);
-        g_press_done = 1;
-        save();
+// Above the belt, as the game's box of the grade sticks' group: the network sticks go into, or the job stick next.
+static void group_box(void) {
+    MlBelt b;
+    if (!ml_belt(&b)) return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ImFont *font = ImGui::GetFont();
+    float u = b.u, fs = u * 0.27f;
+    char name[80], count[48];
+    const float *c;
+    if (g_place && g_job >= 0 && g_job < nj) {
+        snprintf(name, sizeof name, "%s", jobs[g_job].name);
+        snprintf(count, sizeof count, "%s", g_place == 1 ? tr("load stick", "Ladepflock") : tr("unload stick", "Abladepflock"));
+        c = jobs[g_job].col;
+    } else if (g_net < nnet) {
+        int n = 0;
+        for (int i = 0; i < nn; i++) n += nodes[i].net == g_net;
+        snprintf(name, sizeof name, "%s", nets[g_net].name);
+        if (n) snprintf(count, sizeof count, "%d %s", n, tr(n == 1 ? "stick" : "sticks", n == 1 ? "Pflock" : "Pflöcke"));
+        else snprintf(count, sizeof count, "%s", ml_tr("no sticks"));
+        c = nets[g_net].col;
+    } else {
+        snprintf(name, sizeof name, "%s", tr("New network", "Neues Netz"));
+        snprintf(count, sizeof count, "%s", ml_tr("no sticks"));
+        c = PALETTE[nnet % 8];
     }
-    if (!ImGui::IsMouseReleased(0)) return;
-    int kind_ = g_press;
-    g_press = -1;
-    if (g_press_done) return;
-    if (g_tool == 2 && kind_ == 0 && have_at) {
-        Stick &s = jobs[g_job_tool].st[g_job_stick];
-        s.x = at[0], s.y = at[1], s.z = at[2], s.set = 1;
-        g_tool = 0;
-        save();
-    } else if (g_tool == 1 && kind_ == 1) {
-        if (g_sel == g_press_k) g_sel = -1;
-        else join(g_sel, g_press_k), g_sel = g_press_k;
-        save();
-    } else if (g_tool == 1 && kind_ == 0 && have_at) {
-        if (io.KeyShift && g_sel >= 0) nodes[g_sel].x = at[0], nodes[g_sel].y = at[1], nodes[g_sel].z = at[2];
-        else if (nn < MAX_NODES) {
-            nodes[nn] = {at[0], at[1], at[2], g_net};
-            join(g_sel, nn);
-            g_sel = nn++;
-        }
-        save();
-    }
+    float nw = font->CalcTextSizeA(fs, FLT_MAX, 0, name).x, cw = font->CalcTextSizeA(fs, FLT_MAX, 0, count).x;
+    float pill = nw + u * 0.4f, w = u * 0.3f + pill + u * 0.25f + cw + u * 0.3f, h = u * 0.75f;
+    float cx = (b.x0 + b.x1) / 2, y1 = b.y0 - u * 0.38f;
+    ImVec2 lo(cx - w / 2, y1 - h), hi(cx + w / 2, y1);
+    dl->AddRectFilled(lo, hi, b.color, u * 0.15f);
+    float cy = (lo.y + hi.y) / 2, px = lo.x + u * 0.3f;
+    bool light = c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f > 0.6f;
+    dl->AddRectFilled(ImVec2(px, cy - u * 0.2f), ImVec2(px + pill, cy + u * 0.2f), col(c, 1), u * 0.2f);
+    dl->AddText(font, fs, ImVec2(px + u * 0.2f, cy - fs / 2), light ? IM_COL32(17, 17, 17, 255) : IM_COL32_WHITE, name);
+    dl->AddText(font, fs, ImVec2(px + pill + u * 0.25f, cy - fs / 2), IM_COL32(255, 255, 255, 0xe6), count);
 }
+
+static void hints(int hk, int hi) {
+    const char *lmb = ml_tr("LMB");
+    if (g_place) ml_hint(g_place == 1 ? tr("Place the load stick", "Ladepflock setzen") : tr("Place the unload stick", "Abladepflock setzen"), lmb);
+    else if (hk == 1 && g_sel == hi) ml_hint(tr("Deselect", "Abwählen"), lmb);
+    else if (hk == 1) ml_hint(g_sel >= 0 ? tr("Join", "Verbinden") : tr("Select", "Auswählen"), lmb);
+    else ml_hint(ml_tr("Place a stick"), lmb);
+    if (g_sel >= 0 && !g_place) ml_hint(tr("Move the selected stick", "Gewählten Pflock versetzen"), "Shift");
+    if (hk == 2) ml_hint(tr("Remove the stretch (hold)", "Strecke entfernen (halten)"), "F");
+    else ml_hint(ml_tr("Remove a stick (hold)"), "F");
+    if (g_sel >= 0) ml_hint(tr("Select none", "Nichts auswählen"), "F");
+    ml_hint(tr("Next network", "Nächstes Netz"), "Tab");
+    ml_hint(tr("Use the window (hold)", "Fenster bedienen (halten)"), "Alt");
+    ml_hint(ml_tr("No tool"), "1");
+}
+
+// ---- the window: the lists, or one network or job ----
 
 static void machine_label(uintptr_t m, int idx, char *out, size_t n) {
     char k[16];
@@ -793,40 +973,174 @@ static void machine_label(uintptr_t m, int idx, char *out, size_t n) {
     snprintf(out, n, "%s %d", k, idx);
 }
 
-static void job_settings(int ji) {
-    Job &j = jobs[ji];
-    ImGui::Indent();
-    ImGui::SetNextItemWidth(200);
-    ImGui::InputText("Name", j.name, sizeof j.name);
-    if (ImGui::IsItemDeactivatedAfterEdit()) save();
-    for (int s = 0; s < 2; s++) {
-        ImGui::PushID(s);
-        ImGui::AlignTextToFramePadding();
-        ImGui::Text("%s", s ? "Unload stick" : "Load stick  ");
+static bool delete_button(const char *what) {   // with its question; true once asked and answered yes
+    bool yes = false;
+    if (ImGui::Button(tr("Delete", "Löschen"))) ImGui::OpenPopup("delete");
+    if (ImGui::BeginPopup("delete")) {
+        ImGui::Text("%s %s?", tr("Delete", "Löschen:"), what);
+        if (ImGui::Button(tr("Delete", "Löschen"))) yes = true, ImGui::CloseCurrentPopup();
         ImGui::SameLine();
-        bool placing = g_tool == 2 && g_job_tool == ji && g_job_stick == s;
-        if (ImGui::Button(placing ? "Click the ground..." : j.st[s].set ? "Move" : "Place")) {
-            if (placing) g_tool = 0;
-            else g_tool = 2, g_job_tool = ji, g_job_stick = s;
-        }
+        if (ImGui::Button(tr("Keep", "Behalten"))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+    return yes;
+}
+
+static void lists(void) {
+    ImGui::SeparatorText(tr("Road networks", "Straßennetze"));
+    for (int k = 0; k < nnet; k++) {
+        ImGui::PushID(k);
+        ImGui::ColorButton("##c", ImVec4(nets[k].col[0], nets[k].col[1], nets[k].col[2], 1), ImGuiColorEditFlags_NoTooltip);
         ImGui::SameLine();
-        if (ImGui::RadioButton("forward", !j.st[s].back)) j.st[s].back = 0, save();
-        ImGui::SameLine();
-        if (ImGui::RadioButton("backing up", j.st[s].back)) j.st[s].back = 1, save();
+        int n = 0;
+        for (int i = 0; i < nn; i++) n += nodes[i].net == k;
+        char label[96];
+        snprintf(label, sizeof label, "%s  (%d)%s", nets[k].name, n, k == g_net ? tr("  - sticks go here", "  - Pflöcke kommen hierhin") : "");
+        if (ImGui::Selectable(label, k == g_net)) g_view = 1, g_net = k, g_sel = -1, g_place = 0;
         ImGui::PopID();
     }
+    if (ImGui::Button(tr("+ Network", "+ Netz"))) {
+        int k = add_net();
+        if (k >= 0) g_net = k, g_view = 1, g_sel = -1, save();
+    }
+    ImGui::SeparatorText(tr("Jobs", "Aufträge"));
+    for (int k = 0; k < nj; k++) {
+        Job &j = jobs[k];
+        ImGui::PushID(1000 + k);
+        ImGui::ColorButton("##c", ImVec4(j.col[0], j.col[1], j.col[2], 1), ImGuiColorEditFlags_NoTooltip);
+        ImGui::SameLine();
+        const char *st = j.paused ? tr("paused", "angehalten") : tr("no machine", "keine Maschine");
+        for (int i = 0; i < nd; i++)
+            if (drives[i].job == k && !j.paused) st = drives[i].status;
+        char label[160];
+        snprintf(label, sizeof label, "%s:  %s", j.name, st);
+        if (ImGui::Selectable(label, false, 0, ImVec2(300, 0))) g_view = 2, g_job = k, g_place = 0;
+        ImGui::SameLine();
+        if (ImGui::SmallButton(j.paused ? tr("Start", "Start") : tr("Pause", "Pause"))) j.paused = !j.paused, save();
+        ImGui::PopID();
+    }
+    if (ImGui::Button(tr("+ Haul material", "+ Material fahren"))) {
+        int k = add_job();
+        if (k >= 0) g_job = k, g_view = 2, g_place = 0, save();
+    }
+    ImGui::Separator();
+    bool show = g_show;
+    if (ImGui::Checkbox(tr("Sticks shown with the tool put away", "Pflöcke auch ohne Werkzeug zeigen"), &show)) g_show = show;
+}
+
+static void net_view(void) {
+    Net &n = nets[g_net];
+    if (ImGui::Button(tr("< Back", "< Zurück"))) g_view = 0;
+    ImGui::SameLine();
     ImGui::SetNextItemWidth(200);
-    ImGui::SliderFloat("Load", &j.fill_t, 0, 60, j.fill_t > 0 ? "%.0f t" : "until Drive on");
+    ImGui::InputText("##name", n.name, sizeof n.name);
+    if (ImGui::IsItemDeactivatedAfterEdit()) save();
+    ImGui::SameLine();
+    if (ImGui::ColorEdit3("##col", n.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) save();
+    ImGui::SameLine();
+    if (delete_button(n.name)) {
+        del_net(g_net);
+        g_net = 0, g_sel = -1, g_view = 0;
+        save();
+        return;
+    }
+    ImGui::SeparatorText(tr("Driving directions", "Fahrtrichtungen"));
+    if (g_sel < 0 || g_sel >= nn || nodes[g_sel].net != g_net) {
+        ImGui::PushTextWrapPos(420);
+        ImGui::TextDisabled("%s", tr("Select a stick (aim at it, left click): here each stretch from it is set to be driven "
+                                     "forward, backing up, or not at all, each way.",
+                                     "Pflock auswählen (zielen, Linksklick): hier wird für jede Strecke von ihm aus "
+                                     "eingestellt, wie sie gefahren wird, vorwärts, rückwärts oder gar nicht, je Richtung."));
+        ImGui::PopTextWrapPos();
+    } else {
+        const char *gears[] = {tr("not driven", "gesperrt"), tr("forward", "vorwärts"), tr("backing up", "rückwärts")};
+        int me = ordinal(g_sel), rows = 0;
+        for (int i = 0; i < nl; i++) {
+            Link &l = links[i];
+            if (l.a != g_sel && l.b != g_sel) continue;
+            int d = l.a == g_sel ? 0 : 1, other = ordinal(d ? l.a : l.b);   // g[d]: from the selected stick
+            for (int w = 0; w < 2; w++) {
+                int gi = w ? !d : d;
+                ImGui::PushID(i * 2 + w);
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text("%d  ->  %d", w ? other : me, w ? me : other);
+                ImGui::SameLine(110);
+                int v = l.g[gi];
+                ImGui::SetNextItemWidth(150);
+                if (ImGui::Combo("##g", &v, gears, 3)) l.g[gi] = (unsigned char)v, save();
+                ImGui::PopID();
+            }
+            rows++;
+        }
+        if (!rows) ImGui::TextDisabled("%s %d %s", tr("Stick", "Pflock"), me, tr("has no stretches yet", "hat noch keine Strecken"));
+    }
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(420);
+    ImGui::TextDisabled("%s", tr("Aim and left click: a stick, joined to the selected one; on a stick: select it, or join it. "
+                                 "Shift and click: the selected stick moves there. F: select none; F held on a stick or "
+                                 "stretch: remove it. Tab: the next network.",
+                                 "Zielen und Linksklick: ein Pflock, verbunden mit dem gewählten; auf einem Pflock: ihn "
+                                 "wählen oder verbinden. Shift und Klick: der gewählte Pflock kommt dorthin. F: nichts "
+                                 "gewählt; F gehalten auf Pflock oder Strecke: entfernen. Tab: nächstes Netz."));
+    ImGui::PopTextWrapPos();
+}
+
+static void job_view(void) {
+    Job &j = jobs[g_job];
+    if (ImGui::Button(tr("< Back", "< Zurück"))) g_view = 0, g_place = 0;
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160);
+    ImGui::InputText("##name", j.name, sizeof j.name);
+    if (ImGui::IsItemDeactivatedAfterEdit()) save();
+    ImGui::SameLine();
+    if (ImGui::ColorEdit3("##col", j.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) save();
+    ImGui::SameLine();
+    if (ImGui::Button(j.paused ? tr("Start", "Start") : tr("Pause", "Pause"))) j.paused = !j.paused, save();
+    ImGui::SameLine();
+    if (delete_button(j.name)) {
+        del_job(g_job);
+        g_job = -1, g_view = 0, g_place = 0;
+        save();
+        return;
+    }
+    for (int s = 0; s < 2; s++) {
+        Stick &st = j.st[s];
+        ImGui::PushID(s);
+        ImGui::SeparatorText(s ? tr("Unload stick", "Abladepflock") : tr("Load stick", "Ladepflock"));
+        bool placing = g_place == s + 1;
+        if (ImGui::Button(placing ? tr("Aim, left click...", "Zielen, Linksklick...") : st.set ? tr("Move", "Versetzen") : tr("Place", "Setzen")))
+            g_place = placing ? 0 : s + 1;
+        if (placing && !g_foot) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", tr("(on foot)", "(zu Fuß)"));
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton(tr("forward", "vorwärts"), !st.back)) st.back = 0, save();
+        ImGui::SameLine();
+        if (ImGui::RadioButton(tr("backing up", "rückwärts"), st.back)) st.back = 1, save();
+        if (st.set) {
+            int b = nearest_node(st.x, st.z, ENTRY_MAX);
+            if (b >= 0) ImGui::TextDisabled("%s %d, %s %.0f m", tr("joins at stick", "an Pflock"), ordinal(b), nets[nodes[b].net].name,
+                                            dxz(st.x, st.z, nodes[b].x, nodes[b].z));
+            else ImGui::TextDisabled("%s", tr("no network within 80 m: driven straight", "kein Netz in 80 m: fährt gerade"));
+        }
+        ImGui::PopID();
+    }
+    ImGui::SeparatorText(tr("Load", "Ladung"));
+    if (j.st[0].set && j.st[1].set && (!g_nprev[g_job][0] || !g_nprev[g_job][1]))
+        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The networks do not join the two sticks.", "Die Netze verbinden die zwei Pflöcke nicht."));
+    ImGui::SetNextItemWidth(200);
+    ImGui::SliderFloat("##fill", &j.fill_t, 0, 60, j.fill_t > 0 ? "%.0f t" : tr("until Drive on", "bis Weiterfahren"));
     if (ImGui::IsItemDeactivatedAfterEdit()) save();
     // ponytail: tonnes only; the game's bed has no capacity figure (its load lies at repose over the bed's shape)
-    ImGui::TextDisabled("Machines");
+    ImGui::SeparatorText(tr("Machines", "Maschinen"));
     size_t n;
     uintptr_t *b = g_site ? ml_machines(g_site, &n) : 0;
     for (size_t i = 0; b && i < n; i++) {
         if (!b[i] || ml_is_walker(b[i])) continue;
         int mine = -1, other = -1;
         for (int k = 0; k < nd; k++)
-            if (drives[k].m == b[i]) (drives[k].job == ji ? mine : other) = k;
+            if (drives[k].m == b[i]) (drives[k].job == g_job ? mine : other) = k;
         char label[64];
         machine_label(b[i], (int)i, label, sizeof label);
         if (other >= 0) snprintf(label + strlen(label), sizeof label - strlen(label), " (%s)", jobs[drives[other].job].name);
@@ -834,183 +1148,100 @@ static void job_settings(int ji) {
         ImGui::PushID((int)i);
         if (ImGui::Checkbox(label, &on)) {
             if (!on) del_drive(mine);
-            else if (other >= 0) drives[other].job = ji, drives[other].phase = SPAWN, drives[other].np = 0;
+            else if (other >= 0) drives[other].job = g_job, drives[other].phase = SPAWN, drives[other].np = 0;
             else if (nd < MAX_DRIVES) {
                 memset(&drives[nd], 0, sizeof drives[nd]);
-                drives[nd].m = b[i], drives[nd].idx = (int)i, drives[nd].job = ji;
+                drives[nd].m = b[i], drives[nd].idx = (int)i, drives[nd].job = g_job;
                 nd++;
             }
             save();
         }
+        if (on && mine >= 0) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", drives[mine].status);
+            if (drives[mine].phase == LOADING && !j.paused) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton(tr("Drive on", "Weiterfahren"))) drives[mine].go = 1;
+            }
+        }
         ImGui::PopID();
     }
-    ImGui::Unindent();
 }
 
 static void window(void) {
-    ImGui::SetNextWindowPos(ImVec2(40, 120), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(440, 0), ImGuiCond_FirstUseEver);
-    bool open = true;
-    if (!ImGui::Begin("Autopilot", &open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::End();
-        return;
+    ImGui::SetNextWindowPos(ImVec2(16, 70), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Autopilot", 0, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    if (!g_site_name[0]) ImGui::TextDisabled("%s", tr("Waiting for the game to name the site...", "Warte auf den Namen der Baustelle..."));
+    else if (g_view == 1 && g_net < nnet) net_view();
+    else if (g_view == 2 && g_job >= 0 && g_job < nj) job_view();
+    else g_view = 0, lists();
+    if (!ImGui::GetIO().KeyAlt && !ImGui::IsAnyItemActive()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("%s", tr("Hold Alt to use the window.", "Alt halten, um das Fenster zu bedienen."));
     }
-    if (!open) g_open = 0, g_tool = 0;
-    if (!g_site_name[0]) {
-        ImGui::TextDisabled("Waiting for the game to name the site...");
-        ImGui::End();
-        return;
-    }
-    ImGui::SeparatorText("Road networks");
-    for (int k = 0; k < nnet; k++) {
-        ImGui::PushID(k);
-        if (ImGui::ColorEdit3("##col", nets[k].col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) save();
-        ImGui::SameLine();
-        int sticks = 0;
-        for (int i = 0; i < nn; i++) sticks += nodes[i].net == k;
-        bool editing = g_tool == 1 && g_net == k;
-        char label[64];
-        snprintf(label, sizeof label, "%s  (%d sticks)", nets[k].name, sticks);
-        if (ImGui::Selectable(label, editing, 0, ImVec2(280, 0))) {
-            if (editing) g_tool = 0;
-            else g_tool = 1, g_net = k, g_sel = -1;
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Delete")) ImGui::OpenPopup("delete");
-        if (ImGui::BeginPopup("delete")) {
-            ImGui::Text("Delete %s and its %d sticks?", nets[k].name, sticks);
-            if (ImGui::Button("Delete")) {
-                del_net(k);
-                if (g_tool == 1) g_tool = 0;
-                save();
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Keep")) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-        ImGui::PopID();
-    }
-    if (ImGui::Button("+ Network")) {
-        int k = add_net();
-        if (k >= 0) g_tool = 1, g_net = k, g_sel = -1, save();
-    }
-    if (g_tool == 1 && g_net < nnet) {
-        ImGui::SetNextItemWidth(200);
-        ImGui::InputText("Name##net", nets[g_net].name, sizeof nets[g_net].name);
-        if (ImGui::IsItemDeactivatedAfterEdit()) save();
-        ImGui::PushTextWrapPos(420);
-        ImGui::TextDisabled("Click the ground: a stick, joined to the selected one. Click a stick: select it, or join it "
-                            "to the selected one (the selected one again: none). Shift click the ground: move the "
-                            "selected stick there. Hold on a stick or a stretch: remove it.");
-        ImGui::PopTextWrapPos();
-    }
-
-    ImGui::SeparatorText("Jobs");
-    for (int k = 0; k < nj; k++) {
-        Job &j = jobs[k];
-        ImGui::PushID(1000 + k);
-        if (ImGui::ColorEdit3("##col", j.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) save();
-        ImGui::SameLine();
-        ImGui::AlignTextToFramePadding();
-        ImGui::Text("%s", j.name);
-        ImGui::SameLine(250);
-        if (ImGui::SmallButton(j.paused ? "Start" : "Pause")) {
-            j.paused = !j.paused;
-            save();
-        }
-        ImGui::SameLine();
-        if (ImGui::SmallButton(g_gear == k ? "Close" : "Settings")) g_gear = g_gear == k ? -1 : k;
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Delete")) ImGui::OpenPopup("delete");
-        bool gone = false;
-        if (ImGui::BeginPopup("delete")) {
-            ImGui::Text("Delete %s?", j.name);
-            if (ImGui::Button("Delete")) {
-                del_job(k);
-                g_gear = -1;
-                if (g_tool == 2) g_tool = 0;
-                save();
-                gone = true;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Keep")) ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
-        if (gone) {   // the list changed under the loop
-            ImGui::PopID();
-            break;
-        }
-        for (int i = 0; i < nd; i++) {
-            if (drives[i].job != k) continue;
-            char label[48];
-            ImGui::PushID(i);
-            if (drives[i].m) machine_label(drives[i].m, drives[i].idx, label, sizeof label);
-            else snprintf(label, sizeof label, "machine %d", drives[i].idx);
-            ImGui::BulletText("%s: %s", label, drives[i].status);
-            if (drives[i].phase == LOADING && !j.paused) {
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Drive on")) drives[i].go = 1;
-            }
-            ImGui::PopID();
-        }
-        if (g_gear == k) job_settings(k);
-        ImGui::PopID();
-    }
-    if (ImGui::Button("+ Haul material")) {
-        int k = add_job();
-        if (k >= 0) g_gear = k, save();
-    }
-    ImGui::Separator();
-    bool show = g_show;
-    if (ImGui::Checkbox("Sticks shown with the window closed", &show)) g_show = show;
-    ImGui::TextDisabled("0: close   hold the right mouse button: look around");
     ImGui::End();
 }
 
 static void frame(void) {
+    static bool started;
+    if (!started) {   // here and not at start: AppKit is not up yet when the mod is started
+        started = true;
+        CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+        char lang[16] = "";
+        if (langs && CFArrayGetCount(langs) > 0)
+            CFStringGetCString((CFStringRef)CFArrayGetValueAtIndex(langs, 0), lang, sizeof lang, kCFStringEncodingUTF8);
+        if (langs) CFRelease(langs);
+        g_de = strncmp(lang, "de", 2) == 0;
+        watch_events();
+        char p[1200];
+        snprintf(p, sizeof p, "%s/assets/autopilot.png", g_dir);
+        g_icon = ml_icon(p);
+    }
     ImGuiIO &io = ImGui::GetIO();
-    // 0 opens and closes; not while the game's own text field has the keys
-    if (ImGui::IsKeyPressed(ImGuiKey_0, false) && !ImGui::IsAnyItemActive() && (g_open || !io.WantTextInput))
-        g_open = !g_open, g_tool = 0, g_press = -1;
-    ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    int hover_kind = 0, hover_k = -1;
-    if (g_open || g_show) draw(dl, &hover_kind, &hover_k);
-    if (!g_open) return;
-    if (!CGEventSourceButtonState(0, 1)) ml_free_mouse();   // the right button held: the game has the mouse, to look
+    g_foot = g_cur && ml_is_walker(g_cur);
+    g_typing = ImGui::IsAnyItemActive();
+    // 0 takes the tool up (puts it away again); on foot any other tool's key puts it away. Not while the game's own
+    // text field has the keys. In a machine 1 to 9 are its gears: there only 0 counts.
+    if (g_ignore_1 > 0) g_ignore_1--;
+    if (!g_typing && (g_on || !io.WantTextInput)) {
+        if (ImGui::IsKeyPressed(ImGuiKey_0, false)) {
+            if (g_on) put_away();
+            else {
+                g_on = 1;
+                if (g_foot) ml_tool_away(), g_ignore_1 = 30;
+            }
+        }
+        for (int k = ImGuiKey_1; k <= ImGuiKey_9 && g_on && g_foot; k++)
+            if (ImGui::IsKeyPressed((ImGuiKey)k, false) && !(k == ImGuiKey_1 && g_ignore_1)) put_away();
+    }
+    if (g_foot && g_icon) {
+        MlBelt b;
+        if (ml_belt(&b)) ml_belt_slot("0", g_icon, g_on);
+    }
+    preview();
+    float at[3] = {0, 0, 0};
+    int hk = 0, hi = -1;
+    bool have = g_on && aim(at);
+    if (have) aimed(at, &hk, &hi), use(at, hk, hi);
+    if (hk == 1 && hi >= nn) hk = 0;   // removed by use()
+    if (hk == 2 && hi >= nl) hk = 0;
+    if (g_on || g_show) draw(ImGui::GetBackgroundDrawList(), at, have, hk, hi);
+    if (!g_on) return;
+    if (g_foot) hints(hk, hi), group_box();
+    if (io.KeyAlt) ml_free_mouse();
     window();
-    if (g_tool == 1 && g_net >= nnet) g_tool = 0;
-    if (g_tool == 2 && g_job_tool >= nj) g_tool = 0;
-    if (!g_tool || io.WantCaptureMouse) {
-        if (!ImGui::IsMouseDown(0)) g_press = -1;
-        return;
-    }
-    float at[3];
-    bool have = pick(io.MousePos, at);
-    if (have) {   // the stick a click sets, half seen; the stretch it joins with
-        const float *c = g_tool == 1 ? nets[g_net].col : jobs[g_job_tool].col;
-        bool moving = g_tool == 1 && io.KeyShift && g_sel >= 0;
-        if (hover_kind == 0 || g_tool == 2)
-            stake(dl, at[0], at[1], at[2], c, g_tool == 2, 0.45f, 0, 0);
-        ImVec2 a, b;
-        if (g_tool == 1 && !moving && g_sel >= 0 && hover_kind == 0 && screen(nodes[g_sel].x, nodes[g_sel].y + 0.3f, nodes[g_sel].z, a) &&
-            screen(at[0], at[1] + 0.3f, at[2], b))
-            dl->AddLine(a, b, col(c, 0.45f), 3);
-    }
-    world_mouse(hover_kind, hover_k, at, have);
 }
 
 ML_MOD_SWITCHED(int on) {
     g_off = !on;
-    if (!on) g_open = 0;
+    if (!on) put_away();
     for (int i = 0; i < nd; i++) drives[i].replan = 1;
 }
 
 ML_MOD_START(const char *dir) {
     snprintf(g_dir, sizeof g_dir, "%s", dir);
     load_settings();
-    ml_log("autopilot: 0 opens its window");
+    ml_log("autopilot: 0 takes up its tool");
     ml_on_site_step(step);
     ml_on_frame(frame);
 }
@@ -1054,6 +1285,10 @@ int main() {
     nodes[nn++] = {300, 0, 0, 0};
     Stick near3 = {305, 0, 0, 1, 0};
     assert(!plan(d, 5, 0, 0, &load, near3));
+    // the road's last stretch set to be backed up: no turn, backed on onto the stick
+    links[3].g[0] = 2;
+    assert(plan(d, 5, 0, 0, &load, unload) && d.np == 7 && d.path[5].rev && d.path[6].x == 6 && d.path[6].rev);
+    links[3].g[0] = 1;
     // the load stick faces away from the road when driven onto forward
     assert(fabsf(stick_yaw(load, unload) - (float)M_PI / 2) < 1e-3f);
     puts("autopilot self-check ok");
