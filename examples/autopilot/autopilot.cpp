@@ -674,6 +674,8 @@ static const Rs &turn_round(const NetPt &p, const NetPt &q, const Node &c, const
     return t;
 }
 
+#include "autopath.h"
+
 static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to_yaw, float off) {
     d.np = 0, d.best = 1e9f, d.stuck = 0, d.blocked = 0, d.bt = d.bw = 0;
     add_way(d, x, z, 0);
@@ -682,13 +684,17 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
     float fx = sinf(to_yaw), fz = cosf(to_yaw), sg = to.back ? 1.0f : -1.0f;
     float px = gx + fx * SETTLE * sg, pz = gz + fz * SETTLE * sg;   // where the straight in starts
     int a = entry_node(x, z, yaw), b = nearest_node(gx, gz, ENTRY_MAX), n = 0;
-    static int seq[MAX_NODES];
-    if (a >= 0 && b >= 0) {
+    static Node W[MAX_NODES];   // the way's sticks: found over the ground and the networks (autopath.h), else the
+    static int wr[MAX_NODES];   // networks' own; wr: the gear of the stretch to each
+    if (s_auto) n = route(x, z, px, pz, W, wr, MAX_NODES);
+    if (n < 2) n = 0;
+    if (n == 0 && a >= 0 && b >= 0) {
+        static int seq[MAX_NODES];
         dijkstra(a, 0);
         if (b != a && g_from[b] < 0) return 0;
         for (int k = b; k != a && n < MAX_NODES - 1; k = g_from[k]) seq[n++] = k;
         seq[n++] = a;
-        for (int i = 0; i < n / 2; i++) { int t = seq[i]; seq[i] = seq[n - 1 - i]; seq[n - 1 - i] = t; }
+        for (int i = 0; i < n; i++) W[i] = nodes[seq[n - 1 - i]], wr[i] = g_from_rev[seq[n - 1 - i]];
     }
     auto emit = [&](const Rs &p) { rs_walk(p, 1, [&](float wx, float wz, float, int rev) { add_way(d, wx, wz, rev); }); };
     if (n == 0) {   // no network near: one turn
@@ -706,14 +712,14 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
         int np = 0, run = 0;
         float s = 0, cost = 0;
         if (n == 1) {   // one stick: there, facing the job's stick
-            float h = atan2f(gx - nodes[a].x, gz - nodes[a].z);
-            P[np++] = {nodes[a].x, nodes[a].z, h, 0, 0, 0, -1, 0};
+            float h = atan2f(gx - W[0].x, gz - W[0].z);
+            P[np++] = {W[0].x, W[0].z, h, 0, 0, 0, -1, 0};
         }
         for (int i = 0; i + 1 < n; i++) {
-            const Node &u = nodes[seq[i]], &v = nodes[seq[i + 1]];
-            int rev = g_from_rev[seq[i + 1]];
+            const Node &u = W[i], &v = W[i + 1];
+            int rev = wr[i + 1];
             float l = dxz(u.x, u.z, v.x, v.z), w = rev ? REV_COST : 1, h = atan2f(v.x - u.x, v.z - u.z);
-            if (i > 0 && rev != g_from_rev[seq[i]]) run++, chg_s[run] = s, chg_n[run] = seq[i], chg_m[run] = seq[i + 1];
+            if (i > 0 && rev != wr[i]) run++, chg_s[run] = s, chg_n[run] = i, chg_m[run] = i + 1;
             float my = rev ? wrap(h + (float)M_PI) : h;
             int steps = (int)fmaxf(1, ceilf(l / 5));
             for (int k = 0; k <= steps && np < 1024; k++) {
@@ -747,7 +753,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
             for (int q = k + 1; q < np; q++) {
                 if (P[q].run < r) continue;
                 if (P[q].run > r || P[q].s - chg_s[r] > REACH) break;
-                const Rs &t = turn_round(p, P[q], nodes[chg_n[r]], nodes[chg_m[r]]);
+                const Rs &t = turn_round(p, P[q], W[chg_n[r]], W[chg_m[r]]);
                 float c = best_[k] + t.cost + first_gear(t, p.rev);
                 if (c < best_[q]) best_[q] = c, from_[q] = k, how_[q] = 1;
             }
@@ -770,7 +776,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
             if (how_[chain[c]] == 2) emit(rs_plan(x, z, yaw, q.x, q.z, q.yaw, s_turn_r, q.rev));
             else if (how_[chain[c]] == 1) {
                 const NetPt &p = P[chain[c + 1]];
-                emit(turn_round(p, q, nodes[chg_n[q.run]], nodes[chg_m[q.run]]));
+                emit(turn_round(p, q, W[chg_n[q.run]], W[chg_m[q.run]]));
             } else add_way(d, q.x, q.z, q.rev);
         }
         emit(rs_plan(P[bo].x, P[bo].z, P[bo].yaw, px, pz, to_yaw, s_turn_r, to.back ? 3 : 2, to.turn));
@@ -828,7 +834,7 @@ static float point_speed(const Drive &d, int k) {
         if (kv > 1e-3f) lim = fminf(lim, sqrtf(VERT_ACC * s_curve / kv));   // a dip or a crest: no harder than this
         lim = fminf(lim, down_speed(fminf(g1, g2)));
     }
-    return lim;
+    return fminf(lim, soil_speed(q.x, q.z));   // loose soil, topsoil: slower (autopath.h)
 }
 
 static int taken(const Stick &s, const Drive &self) {   // by a hauler; the excavator loading there takes nothing
@@ -1486,7 +1492,9 @@ static void load_settings(void) {
               "curve_speed = 1.0    # how fast it takes bends: 0.5 careful, 1.5 brave\n"
               "steer_gain = 6       # how hard it steers onto the line: lower if it weaves, higher if it runs wide\n"
               "turn_radius = 6.5    # m: the turns planned to turn round; higher if it cannot follow them\n"
-              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n", f);
+              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n"
+              "auto_route = 1       # 1: finds its way over the ground, taking networks near it; 0: networks only\n"
+              "network_cost = 1.0   # a metre on a network, against 1 on a road, 2 raw dirt: lower keeps to them more\n", f);
         fclose(f);
         return;
     }
@@ -1497,6 +1505,8 @@ static void load_settings(void) {
             if (!strcmp(key, "steer_gain")) s_steer = clampf(val, 1, 20);
             if (!strcmp(key, "turn_radius")) s_turn_r = clampf(val, 3, 30);
             if (!strcmp(key, "slew_sign")) s_slew_sign = val < 0 ? -1.0f : 1.0f;
+            if (!strcmp(key, "auto_route")) s_auto = val != 0;
+            if (!strcmp(key, "network_cost")) s_net_cost = clampf(val, 0.2f, 3);
         }
     if (f) fclose(f);
 }
@@ -2744,6 +2754,7 @@ int main() {
         assert(off < 8 && changes(pd) == 1);
         if (side) assert(side == 1 ? mx > 359 : mx < 359);   // north-west bound, left is east
     }
+    autopath_check();
     assert(down_speed(0) > 100 && down_speed(-0.1f) < s_max_kmh / 3.6f && down_speed(-0.3f) < 4);
 
     // ---- a load job: its area, the spots it digs, the level; the arm; saved; an excavator on it ----
