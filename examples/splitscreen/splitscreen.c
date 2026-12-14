@@ -324,8 +324,8 @@ static void place_window(void) {
 // Two clamps hold the zoom: the mouse wheel's and the one on the zoom saved in the settings.
 static void zoom_out_further(void) {
     static const struct { uintptr_t at; uint32_t was, now; } p[] = {
-        {0x1006352cc, 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
-        {0x10077c9a0, 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
+        {0x100635358, 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
+        {0x10077ca44, 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
     };
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) {
         uintptr_t at = p[i].at + ml_slide();
@@ -386,13 +386,13 @@ static void card_button(void) {
     if (langs) CFRelease(langs);
     if (!strncmp(lang, "de", 2)) g_label = "2 Spieler";
     uintptr_t s = ml_slide();
-    if (memcmp((void *)(0x100c63728 + s), push, 4) ||
-        ml_hook(0x100c62cfc + s, build, (void *)my_build, (void **)&real_build) ||
-        ml_hook(0x100ca056c + s, button, (void *)my_button, (void **)&real_button)) {
+    if (memcmp((void *)(0x100c63fd4 + s), push, 4) ||
+        ml_hook(0x100c635a8 + s, build, (void *)my_build, (void **)&real_build) ||
+        ml_hook(0x100ca1068 + s, button, (void *)my_button, (void **)&real_button)) {
         ml_log("splitscreen: site card not found, another game build?");
         return;
     }
-    push_entry = (void (*)(void *, Entry *))(0x100c63728 + s);
+    push_entry = (void (*)(void *, Entry *))(0x100c63fd4 + s);
 }
 
 static void frame(void) {

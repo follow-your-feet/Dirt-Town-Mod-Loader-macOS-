@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.8.0"
+#define ML_VERSION "0.9.0"
 
 // A mod's start function: ML_MOD_START(const char *dir) { ... }
 #define ML_MOD_START __attribute__((visibility("default"))) void ml_mod_start
@@ -59,6 +59,19 @@ int ml_is_walker(uintptr_t machine);
 // A world point (x, y up, z) on the screen, in ImGui's display coordinates, with the game's camera of this frame;
 // 0 when it is behind the camera or no camera was built yet.
 int ml_to_screen(const double world[3], float out[2]);
+// The other way: the ray from the camera through a screen point (ImGui's display coordinates), origin and unit
+// direction; 0 when no camera was built yet.
+int ml_screen_ray(const float screen[2], double origin[3], double dir[3]);
+// The height of the ground at x, z, what the game stands a machine on (with soil put down or dug away); NAN when it
+// is not this game build.
+float ml_ground(uintptr_t site, float x, float z);
+// Puts a machine of the site on the ground at x, z, facing yaw (as ml_yaw), as the game's summon and station do.
+// 0 on success; -1 when it is not this build, not a machine of the site, or the local player sits in it.
+int ml_place(uintptr_t site, uintptr_t machine, float x, float z, float yaw);
+// Call it from an ml_on_frame function: the game gives the mouse pointer free for the next frame, as while one
+// types into a text field (no looking around, no clicks into the world; Dear ImGui gets the mouse). Each frame
+// the pointer is to stay free.
+void ml_free_mouse(void);
 
 #pragma GCC visibility pop
 #ifdef __cplusplus

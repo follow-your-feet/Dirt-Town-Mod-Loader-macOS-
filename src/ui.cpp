@@ -13,7 +13,7 @@ extern "C" {
 #include "loader.h"
 }
 
-#define GAME_GIMGUI 0x101381e50   // ImGuiContext *GImGui (unslid; 0.2.0: 0x101329d10)
+#define GAME_GIMGUI 0x101381e70   // ImGuiContext *GImGui (unslid; 0.2.0: 0x101329d10)
 
 static ImGuiContext *g_ctx;
 static bool g_dump;
@@ -62,3 +62,10 @@ extern "C" int ml_ui_attach(void) {
 }
 
 extern "C" void ml_ui_dump_windows(void) { g_dump = true; }
+
+// The game takes the mouse back (relative mode, ImGui's NoMouse) each frame unless a menu is open or ImGui's
+// io.WantTextInput is set (its main loop, 0x100635bfc). EndFrame sets that from PlatformImeData.WantTextInput for the
+// next frame: set here, in EndFramePre, it frees the pointer as a text field being typed into does.
+extern "C" void ml_free_mouse(void) {
+    if (g_ctx) g_ctx->PlatformImeData.WantTextInput = true;
+}

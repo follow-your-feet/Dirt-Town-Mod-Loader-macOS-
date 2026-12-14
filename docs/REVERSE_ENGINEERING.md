@@ -1,7 +1,8 @@
 # Reverse engineering notes
 
-Addresses are for the **Dirt Town 0.2.x beta (executable UUID D1551B69-4EFF-30CD-9403-95848B4AC4FB)**, macOS arm64,
-unslid (as `objdump` shows them); where a section says 0.2.0 (5c25db8fe242), its addresses are the older build's. The
+Addresses are for the **Dirt Town 0.2.x beta of 2026-12-14 (executable UUID D2C66119-9835-3851-8EDE-4BCA9354C1C6)**,
+macOS arm64, unslid (as `objdump` shows them); where a section says 0.2.0 (5c25db8fe242) or D1551B69, its addresses
+are an older build's. The
 executable is stripped: functions have no names, they are found by the texts they use. At run time add
 `ml_slide()`.
 
@@ -12,6 +13,14 @@ executable is stripped: functions have no names, they are found by the texts the
 site's machines `+0x147c0` became `+0x14140`, its controlled machine `+0x14b74` became `+0x144e4`, its tick
 `+0x16274` became `+0x15bd4`; the map's fields moved by 0x18 (cell size `+0x379c` to `+0x37b4`); machine vtables
 gained slots (position `0xb8` to `0xe0`, forward `0xf8` to `0x120`). The input record did not change.
+
+From D1551B69 to D2C66119 (the update of 2026-12-14) only code moved, by 0xa4 around 0x1006-0x100a and 0x8ac
+around 0x100c6; no offset changed (site, main loop frame, map, machine, input). The site step became `0x100a44264`,
+the camera build `0x10065dd84`, `GImGui` `0x101381e70`; the shovel's `0x1005fe500`, `0x1005f1a10`, `0x1005fe720`,
+`0x100899070`, `0x10088c0cc` became `0x1005fe504`, `0x1005f1a14`, `0x1005fe724`, `0x100899114`, `0x10088c170`;
+splitscreen's `0x1006352cc`, `0x10077c9a0`, `0x100c63728`, `0x100c62cfc`, `0x100ca056c` became `0x100635358`,
+`0x10077ca44`, `0x100c63fd4`, `0x100c635a8`, `0x100ca1068`. Steam replaces the executable, so keep the old
+build's disassembly: port.py needs only that.
 
 ## Tools
 
@@ -115,8 +124,7 @@ Edits made this way are saved with the site.
 ## The game's UI
 
 The game draws its UI with Dear ImGui 1.92.9 (docking branch, SDL3 + SDL_GPU backends); its `IMGUI_CHECKVERSION`
-sizes (IO 3112, Style 1368, vertex 20, index 2) are those of the default config. `GImGui` is at `0x101329d10`,
-`EndFrame` at `0x100f8188c`. `src/ui.cpp` takes the context from `GImGui` and adds an `EndFramePre` context hook;
+sizes (IO 3112, Style 1368, vertex 20, index 2) are those of the default config. `GImGui` is at `0x101381e70`. `src/ui.cpp` takes the context from `GImGui` and adds an `EndFramePre` context hook;
 in it any ImGui call works on the game's frame. Textures of one's own: `ImTextureData` + `RegisterUserTexture`,
 the game's backend uploads them.
 
@@ -137,6 +145,14 @@ the game's backend uploads them.
   its list itself. The list comes from a fixed table of 104 controls at `0x1012a46c8`, 0x68 bytes each (id such
   as `player.belt_camera`, name, description, group, default keys); several loops count to 104, so it takes no
   new entry. Mods' own controls (`own.<item>.<control>`) exist only for seats of a mod's machine.
+
+The mouse: the main loop (`0x1006303c0`) decides each frame at `0x100635bfc` whether the game has the mouse: yes
+when its window has the input focus, no menu is open (bytes of its frame at sp+0x2147, +0x164f, +0x2767, +0x270f)
+and ImGui's `io.WantTextInput` (io+0xca) is not set. When that changes it calls `0x100666b68(SDL_Window *, bool)`:
+SDL's relative mouse mode, and ImGui's `ImGuiConfigFlags_NoMouse` with it; the state is kept at sp+0x4d8 (site -
+0x29848), and looking around (`0x100633fdc`) and clicks into the world go by it. So a text field being typed into
+frees the pointer, and `ml_free_mouse` does the same: it sets `PlatformImeData.WantTextInput` in `EndFramePre`, which
+`EndFrame` turns into `io.WantTextInput` for the next frame.
 
 ## The aim
 
@@ -180,13 +196,21 @@ account's `log` folder: "site '<name>' loaded in ..." (the main menu's site is `
 The vtables are in `__DATA_CONST` (no RTTI); `examples/autopilot` takes them off the machines at run time and puts
 its own step in slot `0x18`. The rig (format-2 machines) is vtable step `0x10014acb8`.
 
+Putting a machine somewhere: `0x100a34000(Site *, size_t machine, u64 0, float x, float z, float yaw)`, what the
+game's summon ("summon: %s to (%.1f, %.1f) at tick %d"), the station's bring ("step out of the seat first") and the
+fleet's rebuild use. It takes the height from `0x10088e278(Site *, float x, float z)`, the ground's height
+(`ml_ground`), and calls `0x100a34088(site, machine, double pos[4], yaw, 0)`, which hands it to the machine's
+class. `ml_place` does it; whether its yaw is `ml_yaw`'s the autopilot's log says ("yaw .. asked, .. got").
+
 ## The camera
 
 The main loop keeps the site in its own stack frame, and its view 0xed80 bytes below it: `double x, y, z, pad;
 float yaw, pitch, fov (degrees), roll`. The game builds a camera from a view and the screen size with
-`0x10065dce0` (position, forward, up, fov, width, height; for its labels) and projects a world point with
-`0x100069348` (`bool project(const Camera *, const double world[3], float screen[2])`, screen in pixels of the given
-size). `src/camera.c` does both with ImGui's display size: `ml_to_screen`.
+`0x10065dd84` (`+0` double position, `+0x20` float forward, `+0x30` right, `+0x40` fov, width, height; for its
+labels) and projects a world point with `0x100069348` (`bool project(const Camera *, const double world[3], float
+screen[2])`, screen in pixels of the given size): depth = forward·d, x = (1 + right·d / (depth tan(fov/2) w/h)) w/2,
+y = (1 - up·d / (depth tan(fov/2))) h/2, up = forward × right (the sign checked by projecting back). `src/camera.c`
+does both with ImGui's display size, and the inverse: `ml_to_screen`, `ml_screen_ray`.
 
 Track flags (`player.belt_flags`): eight tracks, one per colour, 0x38 bytes each, gates of 0x14 bytes (two poles'
 x, z); placing checks in `0x1002f7c0c`.

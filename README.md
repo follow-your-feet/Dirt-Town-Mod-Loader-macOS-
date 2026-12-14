@@ -25,19 +25,18 @@ they cannot do yet.
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
-- **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): a road network of stakes that machines
-  drive on their own, also with nobody in the seat. In a machine, **F4** records: drive, and stakes are set behind you,
-  each stretch marked as driven forward or backed up (orange, with an arrow); **F4** again ends it, on a stake within
-  8 m if there is one, so loops close and roads join. **Shift F4** records stretches only this kind of machine may use
-  (a hauler's reverse spur to its tipping place). On foot, **0** takes the network tool: a click sets a stake joined to
-  the last one (or joins the stake aimed at; shift click starts a new chain), **F12** on a stake makes it a load or tip
-  stake or road again, on a stretch it changes which way it is backed up, **shift F12** removes it. In a machine,
-  **F12** picks the job (shuttle between the nearest load and tip stakes, or drive to one of them; the stake gets a
-  yellow ring) and **F5** starts it, by the shortest way, stopping where it changes gear. At a load stake it waits for
-  **F5**, or a hauler until its bed holds the tonnes set with **shift F12**; at a tip stake a hauler tips, rolls ahead
-  with the bed up so the rest slides off, and lowers it. On foot with the tool, **F5** sends the last machine to the
-  stake aimed at. **F6** stops, **shift F6** hides the stakes. Each site has its own network. Speeds and the default
-  load: `autopilot.toml` in the mod's folder.
+- **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): road networks of sticks and haul jobs that
+  machines work on their own, with nobody in the seat. **0** opens its window, with the mouse pointer free (hold the
+  **right mouse button** to look around). **Road networks**, each in its own colour: pick one to edit it in the world.
+  A click on the ground sets a stick (a faint one shows where), joined to the selected stick; a click on a stick
+  selects it or joins it to the selected one; shift click moves the selected stick; holding the button on a stick or
+  a stretch removes it. **Jobs**: "+ Haul material" adds one; under Settings it gets a load stick and an unload stick
+  (striped in the job's colour), each driven up to forward or backing up (it turns 10 m beyond the nearest network
+  stick and backs up from there), its machines, and the tonnes a hauler waits for at the load stick (or **Drive on**).
+  **Start** puts each machine at the load stick; it loads, drives over the networks by the shortest way to the
+  unload stick, tips, and comes back, waiting while another of the jobs' machines stands at the load stick.
+  **Pause** stops them where they are. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the mod's
+  folder.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left

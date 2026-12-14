@@ -1,7 +1,7 @@
 // The shovel, an example code mod: its key (9, see shovel_ui.cpp) takes it up, 1-8 put it away. On foot a left click digs a small
 // heap of soil where the player aims, the next click lays it down again where they aim then.
 //
-// Addresses are for the Dirt Town 0.2.x beta (UUID D1551B69), macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
+// Addresses are for the Dirt Town 0.2.x beta (UUID D2C66119), macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
 // found. On another build the loader does not run site steps, so the shovel stays off.
 //
 // The ground is a grid of columns (site + 0x3700, the "map"): each 32 bytes, a bottom, a material byte per layer
@@ -16,11 +16,11 @@
 #include <string.h>
 
 // functions (unslid)
-#define COL_FIND 0x1005fe500     // ColRef find(Map*, u32 cell, float below): a stacked column, id < 0: the ground's own
-#define COL_GROUND 0x1005f1a10   // Col *ground(Map*, u64 id): the ground's own column of a cell
-#define COL_SET 0x1005fe720      // void set(Map*, u64 id, u64 slot, const Col*): applied on the next step
-#define COL_LAY 0x100899070      // void lay(Site*, float below, float thickness, u32 cell, u64 material)
-#define SURFACE 0x10088c0cc      // float surface(Site*, float x, float z, float below)
+#define COL_FIND 0x1005fe504     // ColRef find(Map*, u32 cell, float below): a stacked column, id < 0: the ground's own
+#define COL_GROUND 0x1005f1a14   // Col *ground(Map*, u64 id): the ground's own column of a cell
+#define COL_SET 0x1005fe724      // void set(Map*, u64 id, u64 slot, const Col*): applied on the next step
+#define COL_LAY 0x100899114      // void lay(Site*, float below, float thickness, u32 cell, u64 material)
+#define SURFACE 0x10088c170      // float surface(Site*, float x, float z, float below)
 // site fields
 #define AIM 0x9a0               // double x, y, z: the ground point the player aims at
 #define MAP 0x3700
