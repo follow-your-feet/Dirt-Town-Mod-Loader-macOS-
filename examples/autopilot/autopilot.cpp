@@ -41,6 +41,12 @@
 #define STEER_CFG 0x1158     // hauler: -> its settings, steer_max_deg at +0x804
 #define MODE 0xca4       // machine: byte 0..2, saved with the site; a hauler takes its steering only at 2 (0x100234fe8)
 #define SITE_HAULERS 0x10ca8    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
+#define SITE_EXCAVATORS 0x10cc0 // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
+#define SITE_LOADERS 0x10b78    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
+#define EXC_JOINTS 0x1284       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
+#define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
+#define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
+#define IN_REACH 0x1c           // Which moves which, and which way, the autopilot finds out itself (dig(), D_CAL).
 
 #define VERT_ACC 1.5f        // m/s²: up or down, where the ground's slope changes (a dip, a crest), at curve_speed 1
 #define DEC 2.0f             // m/s²: how hard it plans to slow down before a bend or a stop
@@ -69,9 +75,25 @@ struct Link { int a, b; unsigned char g[2]; };   // g[0] a to b, g[1] b to a: 0 
 struct Stick { float x, y, z; int set, back; float yaw; int turn; };   // a job's stick; back: driven up to backing up;
                                                             // yaw: the machine's on it, NAN: from the network
 enum { RUNNING, PAUSED, STOPPED };   // a job: paused, its machines stand and go on; stopped, they start at the load stick
-struct Job { char name[32]; float col[3]; int paused; float fill_t; Stick st[2]; };   // st[0] load, st[1] unload
+#define MAX_AREA 32
+enum { HAUL, LOAD };
+// A job. Haul: st[0] the load stick, st[1] the unload stick. Load: digs the area inside its sticks (x, y as placed, z,
+// the ground there now), in the order placed, down to depth below the sticks' mean height, into the haulers of haul
+// job target as they stand at its load stick.
+struct Job {
+    char name[32]; float col[3]; int paused; float fill_t; Stick st[2];
+    int type, target; float depth; int na; float area[MAX_AREA][4];
+};
 struct Way { float x, z; int rev; float y; };     // a planned point; rev: the stretch to it is backed up; y: ground
-enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING };
+enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING };
+// An excavator's dig cycle: calibrated (which input moves which joint, which way), then over and over: pick a spot,
+// over it, the bucket down into it, dragged in, curled, up; a hauler at the load stick waited for, swung over its bed,
+// tipped out.
+enum { D_CAL, D_PICK, D_ABOVE, D_LOWER, D_DRAG, D_CURL, D_RAISE, D_WAIT, D_SWING, D_DUMP, D_DONE };
+struct Dig {
+    int step, t, cal, moved, follows, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
+    float sg[4], j0[4], yaw0, x, z, cut, want[4], t0;   // follows: ml_yaw turns with the house (+1, -1) or not (0);
+};                                                       // the spot and the cut's height; t0: the hauler's t, tipping
 struct Drive {                                    // a machine working a job
     uintptr_t m;
     int idx, job, phase, go, replan, fell;        // idx: its place in the site's machines, to find it again
@@ -87,6 +109,7 @@ struct Drive {                                    // a machine working a job
     int blocked;                                    // 1 something in the way, 2 too steep: it waits, a line says so
     float bt, bw;                                   // s: no headway with the throttle open; left to wait, blocked
     char status[96];
+    Dig dg;                                         // a load job's excavator
 };
 
 static Net nets[MAX_NETS];
@@ -100,7 +123,8 @@ static char g_dir[1024], g_site_name[64];   // g_site_name: "" until the game's 
 static uintptr_t g_cur;                     // the machine the player controls
 static double g_dt = 1.0 / 60;
 static int g_off;                           // the mod switched off in the game: machines left alone
-static float s_max_kmh = 40, s_curve = 1.0f, s_steer = 6.0f;
+static float s_max_kmh = 40, s_curve = 1.0f, s_steer = 6.0f, s_slew_sign = 1;   // s_slew_sign: house yaw = yaw +
+                                                                               // that * slew, when ml_yaw is the tracks'
 static struct { void **vt; StepFn orig; } g_vts[64];   // one original step per machine class seen
 static int g_nvt;
 
@@ -127,7 +151,7 @@ static uintptr_t g_site;
 // then (leaving a site frees its machines before the next frame).
 #define AIM 0x9a0       // site: double x, y, z, the ground point the player aims at (docs, "The aim")
 #define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
-struct Mach { uintptr_t m; char kind[16]; };   // m only compared, never read, in the frame
+struct Mach { uintptr_t m; char kind[16]; int type; };   // m only compared, never read, in the frame; type: M_HAULER ...
 static Mach g_mach[256];
 static int g_nmach, g_foot, g_aim_ok, g_seat_ok;   // g_foot: the player walks; g_seat_ok: sits in a machine
 static float g_aim[3], g_seat[4];                 // g_seat: that machine's x, y, z and yaw (its middle's line)
@@ -138,13 +162,21 @@ static const char *kind_of(uintptr_t m) {
     return c[0] ? c : "machine";
 }
 
-// Tonnes in a hauler's bed, -1 for other machines: a hauler is one in the site's list of them, as the game's own
-// debug dump checks.
+// Whether a machine is in one of the site's lists of a kind (SITE_HAULERS, ...), as the game's own debug dump checks.
+static int in_list(uintptr_t m, int off) {
+    uintptr_t *v = g_site ? *(uintptr_t **)(g_site + off) : 0;
+    for (uintptr_t *p = v ? (uintptr_t *)v[0] : 0; p && p < (uintptr_t *)v[1]; p++)
+        if (*p == m) return 1;
+    return 0;
+}
+enum { M_OTHER, M_HAULER, M_EXCAVATOR, M_LOADER };
+static int mtype(uintptr_t m) {
+    return in_list(m, SITE_HAULERS) ? M_HAULER : in_list(m, SITE_EXCAVATORS) ? M_EXCAVATOR : in_list(m, SITE_LOADERS) ? M_LOADER : M_OTHER;
+}
+
+// Tonnes in a hauler's bed, -1 for other machines.
 static float payload_t(uintptr_t m) {
-    uintptr_t *v = g_site ? *(uintptr_t **)(g_site + SITE_HAULERS) : 0;
-    int hauler = 0;
-    for (uintptr_t *p = v ? (uintptr_t *)v[0] : 0; p && p < (uintptr_t *)v[1]; p++) hauler |= *p == m;
-    if (!hauler) return -1;
+    if (!in_list(m, SITE_HAULERS)) return -1;
     float kg = *(float *)(m + HAULER_PAYLOAD);
     return kg >= 0 && kg < 1e6f ? kg / 1000 : -1;
 }
@@ -186,6 +218,8 @@ static void save(void) {
         for (int s = 0; s < 2; s++)
             fprintf(f, " %.2f %.2f %.2f %d %d %.4f", j.st[s].x, j.st[s].y, j.st[s].z, j.st[s].set, j.st[s].back, j.st[s].yaw);
         fprintf(f, " %s\njt %d %d\n", j.name, j.st[0].turn, j.st[1].turn);
+        if (j.type == LOAD) fprintf(f, "jl %d %.2f\n", j.target, j.depth);
+        for (int a = 0; j.type == LOAD && a < j.na; a++) fprintf(f, "ja %.2f %.2f %.2f\n", j.area[a][0], j.area[a][1], j.area[a][2]);
     }
     // ponytail: a machine is found again by its place in the site's machines; by more if that turns out to move
     for (int i = 0; i < nd; i++)
@@ -202,14 +236,16 @@ static int add_net(void) {
     return nnet++;
 }
 
-static int add_job(void) {
+static int add_job(int type) {
     if (nj == MAX_JOBS) return -1;
     Job &j = jobs[nj];
     memset(&j, 0, sizeof j);
-    snprintf(j.name, sizeof j.name, "Haul %d", nj + 1);
+    snprintf(j.name, sizeof j.name, type == LOAD ? "Load %d" : "Haul %d", nj + 1);
     memcpy(j.col, PALETTE[(nj + 4) % 8], sizeof j.col);
     j.paused = STOPPED, j.fill_t = 20, j.st[0].yaw = j.st[1].yaw = NAN;
-    return nj++;
+    j.type = type, j.target = -1, j.depth = 1;
+    for (int k = nj - 1; type == LOAD && k >= 0 && j.target < 0; k--) if (jobs[k].type == HAUL) j.target = k;   // the last
+    return nj++;                                                                                                // haul job
 }
 
 static void load(void) {
@@ -250,6 +286,11 @@ static void load(void) {
                           &j.st[0].back, &j.st[1].x, &j.st[1].y, &j.st[1].z, &j.st[1].set, &j.st[1].back, j.name) == 16)))
             jobs[nj++] = j;
         else if (nj && sscanf(line, "jt %d %d", &a, &b) == 2) jobs[nj - 1].st[0].turn = a, jobs[nj - 1].st[1].turn = b;
+        else if (nj && sscanf(line, "jl %d %f", &a, &j.depth) == 2) jobs[nj - 1].type = LOAD, jobs[nj - 1].target = a, jobs[nj - 1].depth = j.depth;
+        else if (nj && jobs[nj - 1].na < MAX_AREA && sscanf(line, "ja %f %f %f", &v.x, &v.y, &v.z) == 3) {
+            float *q = jobs[nj - 1].area[jobs[nj - 1].na++];
+            q[0] = v.x, q[1] = v.y, q[2] = v.z, q[3] = v.y;
+        }
         else if (nd < MAX_DRIVES && sscanf(line, "m %d %d", &a, &b) == 2 && a >= 0 && a < nj && b >= 0) {
             memset(&drives[nd], 0, sizeof drives[nd]);
             drives[nd].job = a, drives[nd].idx = b, drives[nd].replan = 1;
@@ -307,6 +348,7 @@ static void del_job(int k) {
     for (int i = 0; i < nd; i++) if (drives[i].job > k) drives[i].job--;
     memmove(jobs + k, jobs + k + 1, sizeof(Job) * (nj - k - 1));
     nj--;
+    for (int i = 0; i < nj; i++) if (jobs[i].type == LOAD && jobs[i].target >= k) jobs[i].target = jobs[i].target == k ? -1 : jobs[i].target - 1;
 }
 
 // ---- planning: Dijkstra over every network's stretches ----
@@ -789,9 +831,9 @@ static float point_speed(const Drive &d, int k) {
     return lim;
 }
 
-static int taken(const Stick &s, const Drive &self) {
+static int taken(const Stick &s, const Drive &self) {   // by a hauler; the excavator loading there takes nothing
     for (int i = 0; i < nd; i++) {
-        if (!drives[i].m || drives[i].m == self.m) continue;
+        if (!drives[i].m || drives[i].m == self.m || jobs[drives[i].job].type == LOAD) continue;
         Pose p = pose(drives[i].m);
         if (dxz((float)p.x, (float)p.z, s.x, s.z) < CLEAR) return 1;
     }
@@ -998,6 +1040,227 @@ static void drive(Drive &d, uint8_t *in) {
     memcpy(in + IN_TRACK_R, &tr, 4);
 }
 
+// ---- loading: an excavator digs a load job's area and fills the haulers at its haul job's load stick ----
+
+// Whether x, z is inside the area its sticks close in, in the order placed (even-odd).
+static int in_area(const Job &j, float x, float z) {
+    int in = 0;
+    for (int i = 0, k = j.na - 1; i < j.na; k = i++) {
+        const float *a = j.area[i], *b = j.area[k];
+        if ((a[2] > z) != (b[2] > z) && x < (b[0] - a[0]) * (z - a[2]) / (b[2] - a[2]) + a[0]) in = !in;
+    }
+    return in;
+}
+
+// The height it digs down to: depth below the sticks' mean height as placed. ponytail: one level; a plane through
+// the sticks if the user wants slopes.
+static float area_level(const Job &j) {
+    float s = 0;
+    for (int i = 0; i < j.na; i++) s += j.area[i][1];
+    return j.na ? s / j.na - j.depth : NAN;
+}
+
+#define DIG_CELL 1.0f   // m: the area is dug in cells this wide
+#define DIG_TOL 0.1f    // m: a cell this near the level is done
+// The next spot to dig: of the area's cells within r0..r1 of x, z the one highest above the level, a little toward
+// bearing pref (the hauler). *left: the area's cells still above the level, in reach or not. 0 when none in reach.
+static int dig_spot(const Job &j, float x, float z, float r0, float r1, float pref, float *ox, float *oz, int *left) {
+    float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f, lv = area_level(j), best = -1e9f;
+    for (int i = 0; i < j.na; i++)
+        x0 = fminf(x0, j.area[i][0]), x1 = fmaxf(x1, j.area[i][0]), z0 = fminf(z0, j.area[i][2]), z1 = fmaxf(z1, j.area[i][2]);
+    int found = 0;
+    *left = 0;
+    if (j.na < 3 || (x1 - x0) * (z1 - z0) > 250000) return 0;   // ponytail: 500 m square at most, a coarser grid past that
+    for (float cz = floorf(z0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cz < z1; cz += DIG_CELL)
+        for (float cx = floorf(x0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cx < x1; cx += DIG_CELL) {
+            if (!in_area(j, cx, cz)) continue;
+            float above = ground(cx, cz, NAN) - lv;
+            if (!(above > DIG_TOL)) continue;
+            ++*left;
+            float r = dxz(cx, cz, x, z);
+            if (r < r0 || r > r1) continue;
+            float score = above - 0.05f * fabsf(wrap(atan2f(cx - x, cz - z) - pref));
+            if (score > best) best = score, *ox = cx, *oz = cz, found = 1;
+        }
+    return found;
+}
+
+// The excavator's arm, excavator.toml [arm]: the boom's foot on the house (ahead of the slew's middle, above the
+// machine's position), the boom's and the stick's lengths, the joints' ranges.
+#define FOOT_Y 1.395f
+#define FOOT_Z 0.3069f
+#define BOOM_L 5.9985f
+#define STICK_L 2.976f
+static const float JMIN[4] = {-1e9f, -45 * (float)M_PI / 180, 35 * (float)M_PI / 180, -40 * (float)M_PI / 180};
+static const float JMAX[4] = {1e9f, 65 * (float)M_PI / 180, 165 * (float)M_PI / 180, 120 * (float)M_PI / 180};
+
+// Where the stick's end (the bucket's pin) is, r ahead of the boom's foot and h above it, for boom and stick angles;
+// the angles taken (ponytail: from the ranges and the start pose 30, 120, unverified) as the boom's up from level and
+// the stick's turned down from the boom's line (120 at 30: the stick hangs straight down).
+[[maybe_unused]] static void arm_fk(float boom, float stick, float *r, float *h) {
+    *r = BOOM_L * cosf(boom) + STICK_L * cosf(boom - stick), *h = BOOM_L * sinf(boom) + STICK_L * sinf(boom - stick);
+}
+// The other way, elbow up; as near as the arm goes when it is out of reach (then 0).
+static int arm_ik(float r, float h, float *boom, float *stick) {
+    float d = hypotf(r, h), lo = 3.3f, hi = BOOM_L + STICK_L - 0.4f, dc = clampf(d, lo, hi);
+    float gam = acosf(clampf((BOOM_L * BOOM_L + STICK_L * STICK_L - dc * dc) / (2 * BOOM_L * STICK_L), -1, 1));
+    float al = acosf(clampf((BOOM_L * BOOM_L + dc * dc - STICK_L * STICK_L) / (2 * BOOM_L * dc), -1, 1));
+    *boom = clampf(atan2f(h, r) + al, JMIN[1], JMAX[1]), *stick = clampf((float)M_PI - gam, JMIN[2], JMAX[2]);
+    return d >= lo && d <= hi;
+}
+
+// A hauler of haul job k standing at its load stick, loading and not yet leaving: its bed's middle (x, z) and rail
+// height (y), and its tonnes. hauler.toml: the joint 1.75 m behind the front's middle (hinge_front_z), the bed's
+// middle 3.41 m behind the joint (hinge_rear_z 2.525, [bed] pivot -2.075, lip -1.2 to front 3.58), its rail about
+// 1.6 m above the machine's position (pivot y 0.55, rail_y 1.01).
+#define HINGE_F 1.75f
+#define BED_BACK 3.41f
+#define BED_RIM 1.6f
+static int hauler_at(int k, float bed[3], float *t) {
+    if (k < 0 || k >= nj || jobs[k].type != HAUL || jobs[k].paused) return 0;
+    for (int i = 0; i < nd; i++) {
+        const Drive &h = drives[i];
+        if (h.job != k || !h.m || h.phase != LOADING || h.leave || payload_t(h.m) < 0) continue;
+        Pose p = pose(h.m);
+        float lock, yf = ml_yaw(h.m), yr = wrap(yf + steer_now(h.m, &lock));
+        bed[0] = (float)p.x - HINGE_F * sinf(yf) - BED_BACK * sinf(yr), bed[2] = (float)p.z - HINGE_F * cosf(yf) - BED_BACK * cosf(yr);
+        bed[1] = (float)p.y + BED_RIM, *t = payload_t(h.m);
+        return 1;
+    }
+    return 0;
+}
+
+#define R_MIN 3.5f      // m from the slew's middle: the spots it digs, and where a hauler's bed may be
+#define R_MAX 8.0f
+#define PIN_UP 1.1f     // m: the bucket's pin above its teeth as it cuts ([bucket] lip_z 1.72, the bucket about 50 deg)
+#define CUT 0.35f       // m: how deep one pass cuts
+#define OVER 2.0f       // m: the pin above the ground, the bed's rail, swinging over them
+static const float B_DIG = 0.0f, B_DRAG = 0.9f, B_CURL = 1.9f, B_DUMP = -0.6f;   // bucket joint, rad (ponytail: as
+                                                                                 // the boom's and stick's, unverified)
+static const int IN_ARM[4] = {IN_SLEW, IN_LIFT, IN_REACH, IN_TILT};
+
+// One tick of an excavator on a load job.
+static void dig(Drive &d, uint8_t *in) {
+    const Job &j = jobs[d.job];
+    Dig &g = d.dg;
+    float cmd[4] = {0, 0, 0, 0}, jn[4], dt = (float)g_dt;
+    memcpy(jn, (const void *)(d.m + EXC_JOINTS), sizeof jn);
+    for (int q = 0; q < 4; q++) if (!isfinite(jn[q])) jn[q] = 0;
+    Pose p = pose(d.m);
+    float k = g.follows ? (float)g.follows : s_slew_sign, yaw = ml_yaw(d.m);
+    float house = g.follows ? yaw : wrap(yaw + k * jn[0]);
+    auto slew_to = [&](float x, float z) { g.want[0] = jn[0] + k * wrap(atan2f(x - (float)p.x, z - (float)p.z) - house); };
+    auto arm_to = [&](float r, float y, float bucket) {   // the pin r from the slew's middle, at height y
+        arm_ik(r - FOOT_Z, y - ((float)p.y + FOOT_Y), &g.want[1], &g.want[2]);
+        g.want[3] = bucket;
+    };
+    // toward the joints wanted: each input as calibrated, harder the further off; there when all are near
+    auto there = [&](float tol) {
+        int ok = 1;
+        for (int i = 0; i < 4; i++) {
+            int q = g.map[i];
+            float e = q ? clampf(g.want[q], JMIN[q], JMAX[q]) - jn[q] : wrap(g.want[q] - jn[q]);
+            if (!isfinite(g.want[q]) || fabsf(e) < tol) continue;
+            ok = 0;
+            cmd[i] = g.sg[i] * copysignf(fminf(1, 0.2f + 2.5f * fabsf(e)), e);
+        }
+        return ok;
+    };
+    auto next = [&](int step) { g.step = step, g.t = 0; };
+    float bed[3], tl, lv = area_level(j);
+    int have = hauler_at(j.target, bed, &tl);
+    if (d.phase != DIGGING || j.paused) {
+    } else if (g.step == D_CAL) {
+        // each input in turn: pushed 0.6 s, a third of a second to settle, which joint moved how far; pushed back
+        int i = g.t / 92, t = g.t % 92;
+        if (i == 0 && t == 0)
+            for (int q = 0; q < 4; q++) g.map[q] = q, g.sg[q] = 1;
+        if (i >= 4) {
+            g.cal = 1, next(D_PICK);
+            ml_log("autopilot: %s: excavator %d: inputs slew lift reach tilt move joints %d%c %d%c %d%c %d%c, %d of 4 moved; "
+                   "its yaw %s", j.name, d.idx, g.map[0], g.sg[0] > 0 ? '+' : '-', g.map[1], g.sg[1] > 0 ? '+' : '-', g.map[2],
+                   g.sg[2] > 0 ? '+' : '-', g.map[3], g.sg[3] > 0 ? '+' : '-', g.moved,
+                   g.follows ? (g.follows > 0 ? "turns with the house" : "turns against the house") : "is the tracks'");
+        } else {
+            if (t == 0) memcpy(g.j0, jn, sizeof jn), g.yaw0 = yaw;
+            if (t < 36) cmd[i] = 0.7f;
+            else if (t >= 56) cmd[i] = -0.7f;
+            if (t == 55) {
+                int b = 0;
+                float dj[4];
+                for (int q = 0; q < 4; q++) dj[q] = q ? jn[q] - g.j0[q] : wrap(jn[q] - g.j0[q]);
+                for (int q = 1; q < 4; q++) if (fabsf(dj[q]) > fabsf(dj[b])) b = q;
+                if (fabsf(dj[b]) > 0.01f) {
+                    g.map[i] = b, g.sg[i] = dj[b] > 0 ? 1.0f : -1.0f, g.moved++;
+                    float r = wrap(yaw - g.yaw0) / dj[b];
+                    if (b == 0) g.follows = r > 0.5f ? 1 : r < -0.5f ? -1 : 0;
+                }
+                ml_log("autopilot: %s: input %d: joints %+.3f %+.3f %+.3f %+.3f, yaw %+.3f", j.name, i, dj[0], dj[1], dj[2],
+                       dj[3], wrap(yaw - g.yaw0));
+            }
+            g.t++;
+        }
+        snprintf(d.status, sizeof d.status, "trying its levers");
+    } else if (g.step == D_PICK) {
+        int left;
+        float pref = have ? atan2f(bed[0] - (float)p.x, bed[2] - (float)p.z) : house;
+        if (dig_spot(j, (float)p.x, (float)p.z, R_MIN, R_MAX, pref, &g.x, &g.z, &left)) {
+            g.cut = fmaxf(lv, ground(g.x, g.z, lv) - CUT);
+            next(D_ABOVE);
+        } else if (!left) {
+            next(D_DONE);
+            ml_log("autopilot: %s: the area is dug down to %.2f", j.name, lv);
+        } else snprintf(d.status, sizeof d.status, "nothing left in reach (%d m² to go): move the excavator", left);
+    } else if (g.step == D_DONE) {
+        snprintf(d.status, sizeof d.status, "done: dug down to the level");
+    } else {
+        float r = dxz(g.x, g.z, (float)p.x, (float)p.z), gy = ground(g.x, g.z, lv), s = g.t * dt;
+        g.t++;
+        if (g.step == D_ABOVE) {   // over the spot, the bucket open
+            slew_to(g.x, g.z), arm_to(r + 0.8f, gy + OVER, B_DIG);
+            snprintf(d.status, sizeof d.status, "digging %.1f m above the level", gy - lv);
+            if (there(0.06f) || s > 10) next(D_LOWER);
+        } else if (g.step == D_LOWER) {   // down into it
+            arm_to(r + 0.8f, g.cut + PIN_UP, B_DIG);
+            if (there(0.05f) || s > 5) next(D_DRAG);
+        } else if (g.step == D_DRAG) {   // dragged in along the cut
+            arm_to(r - 1.0f, g.cut + PIN_UP, B_DRAG);
+            if (there(0.05f) || s > 6) next(D_CURL);
+        } else if (g.step == D_CURL) {
+            g.want[3] = B_CURL;
+            if (there(0.06f) || s > 3) next(D_RAISE);
+        } else if (g.step == D_RAISE) {
+            arm_to(r - 0.5f, fmaxf(gy, have ? bed[1] : gy) + OVER, B_CURL);
+            if (there(0.08f) || s > 6) next(D_WAIT);
+        } else if (g.step == D_WAIT) {   // the bucket full, until a hauler stands at the load stick
+            snprintf(d.status, sizeof d.status, "bucket full: waiting for a hauler at %s's load stick",
+                     j.target >= 0 && j.target < nj ? jobs[j.target].name : "?");
+            there(0.08f);
+            if (have) next(D_SWING);
+        } else if (g.step == D_SWING) {
+            float rb = have ? dxz(bed[0], bed[2], (float)p.x, (float)p.z) : 0;
+            if (!have) next(D_WAIT);
+            else if (rb < R_MIN || rb > R_MAX + 0.5f) {
+                snprintf(d.status, sizeof d.status, "the hauler's bed is %.1f m away: out of reach", rb), there(0.08f);
+            } else {
+                slew_to(bed[0], bed[2]), arm_to(rb, bed[1] + OVER, B_CURL);
+                snprintf(d.status, sizeof d.status, "loading the hauler, %.1f t", tl);
+                if (there(0.05f) || s > 10) g.t0 = tl, next(D_DUMP);
+            }
+        } else if (g.step == D_DUMP) {
+            g.want[3] = B_DUMP;
+            if ((there(0.08f) && s > 1.5f) || s > 5) {
+                ml_log("autopilot: %s: a bucket into the hauler, %.1f t then %.1f t", j.name, g.t0, have ? tl : -1.0f);
+                next(D_PICK);
+            }
+        }
+    }
+    for (int i = 0; i < 4; i++) memcpy(in + IN_ARM[i], &cmd[i], 4);
+    float zero = 0;   // it stands: no tracks, no brakes worked (a press would toggle the parking brake)
+    memcpy(in + IN_THROTTLE, &zero, 4), memcpy(in + IN_TRACK_L, &zero, 4), memcpy(in + IN_TRACK_R, &zero, 4);
+    memcpy(in + IN_BRAKE, &zero, 4), memcpy(in + IN_HANDBRAKE, &zero, 4);
+}
+
 static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
     void **v = *(void ***)m;
     StepFn orig = 0;
@@ -1011,7 +1274,8 @@ static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
         if (drives[i].m == (uintptr_t)m && (uintptr_t)m != g_cur) {
             uint8_t in[IN_SIZE];
             memcpy(in, input, IN_SIZE);
-            drive(drives[i], in);
+            if (jobs[drives[i].job].type == LOAD) dig(drives[i], in);
+            else drive(drives[i], in);
             uint8_t *mode = (uint8_t *)m + MODE, was = *mode;
             *mode = 2;   // steering taken (docs: a hauler's steering)
             uint64_t r = orig(m, ctx, in, dt);
@@ -1058,9 +1322,22 @@ static void work(Drive &d) {
         if (d.m) {
             ml_log("autopilot: %s: %s %d found", j.name, d.kind, d.idx);
             if (d.phase != SPAWN) d.replan = 1;
+            memset(&d.dg, 0, sizeof d.dg);   // its levers tried again
         }
     } else d.idx = at;
     if (!d.m) { snprintf(d.status, sizeof d.status, "%s not found", d.kind[0] ? d.kind : "machine"); return; }
+    if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
+        int t = mtype(d.m);
+        const char *no = t == M_LOADER ? "a wheel loader cannot load yet: take an excavator" : t != M_EXCAVATOR ? "not an excavator"
+                       : j.na < 3 ? "place 3 or more sticks round the area" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
+                       : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
+        if (no) {
+            snprintf(d.status, sizeof d.status, "%s", no);
+            if (j.paused == STOPPED && d.dg.cal) d.dg.step = D_PICK;   // started again: from a fresh spot
+            d.phase = SPAWN;
+        } else d.phase = DIGGING;
+        return;
+    }
     if (!j.st[0].set || !j.st[1].set) { snprintf(d.status, sizeof d.status, "place the load and unload sticks"); return; }
     if (j.paused) {
         snprintf(d.status, sizeof d.status, "%s", j.paused == STOPPED ? "stopped" : "paused");
@@ -1147,7 +1424,10 @@ static void step(uintptr_t site) {
         char line[1000];
         int k = 0;
         for (size_t i = 0; b && i < n && k < (int)sizeof line - 40; i++)
-            if (b[i]) k += snprintf(line + k, sizeof line - k, " %zu %s%s", i, kind_of(b[i]), payload_t(b[i]) >= 0 ? " (hauler)" : "");
+            if (b[i]) {
+                static const char *T[] = {"", " (hauler)", " (excavator)", " (wheel loader)"};
+                k += snprintf(line + k, sizeof line - k, " %zu %s%s", i, kind_of(b[i]), T[mtype(b[i])]);
+            }
         if (k) ml_log("autopilot: machines:%s", line), snprintf(logged, sizeof logged, "%s", g_site_name);
     }
     static int poll;
@@ -1163,6 +1443,7 @@ static void step(uintptr_t site) {
         g_mach[g_nmach].m = b[i];
         if (b[i]) kind(b[i], g_mach[g_nmach].kind);
         else g_mach[g_nmach].kind[0] = 0;
+        g_mach[g_nmach].type = b[i] ? mtype(b[i]) : M_OTHER;
         g_nmach++;
     }
     g_foot = g_cur && ml_is_walker(g_cur);
@@ -1189,6 +1470,8 @@ static void step(uintptr_t site) {
     for (int j = 0; j < nj; j++)
         for (int w = 0; w < 2; w++)
             if (jobs[j].st[w].set) jobs[j].st[w].y = ground(jobs[j].st[w].x, jobs[j].st[w].z, jobs[j].st[w].y);
+    for (int j = 0; j < nj; j++)   // the area sticks: the ground under them now (their own height stays as placed)
+        for (int a = 0; a < jobs[j].na; a++) jobs[j].area[a][3] = ground(jobs[j].area[a][0], jobs[j].area[a][2], jobs[j].area[a][3]);
     preview();
 }
 
@@ -1202,7 +1485,8 @@ static void load_settings(void) {
               "max_speed_kmh = 40   # top speed\n"
               "curve_speed = 1.0    # how fast it takes bends: 0.5 careful, 1.5 brave\n"
               "steer_gain = 6       # how hard it steers onto the line: lower if it weaves, higher if it runs wide\n"
-              "turn_radius = 6.5    # m: the turns planned to turn round; higher if it cannot follow them\n", f);
+              "turn_radius = 6.5    # m: the turns planned to turn round; higher if it cannot follow them\n"
+              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n", f);
         fclose(f);
         return;
     }
@@ -1212,6 +1496,7 @@ static void load_settings(void) {
             if (!strcmp(key, "curve_speed")) s_curve = clampf(val, 0.2f, 3);
             if (!strcmp(key, "steer_gain")) s_steer = clampf(val, 1, 20);
             if (!strcmp(key, "turn_radius")) s_turn_r = clampf(val, 3, 30);
+            if (!strcmp(key, "slew_sign")) s_slew_sign = val < 0 ? -1.0f : 1.0f;
         }
     if (f) fclose(f);
 }
@@ -1281,10 +1566,16 @@ static bool aim(float out[3]) {
     return true;
 }
 
-// The stick aimed at (1; a job's: 3, k = job * 2 + which), else the stretch (2), else nothing (0).
+// The stick aimed at (1; a job's: 3, k = job * 2 + which; a load job's area: 4, k = job * MAX_AREA + which), else the
+// stretch (2), else nothing (0).
 static void aimed(const float at[3], int *kind, int *k) {
     float best = HOVER;
     *kind = 0, *k = -1;
+    for (int j = 0; j < nj; j++)
+        for (int a = 0; a < jobs[j].na; a++) {
+            float d = dxz(jobs[j].area[a][0], jobs[j].area[a][2], at[0], at[2]);
+            if (d < best) best = d, *kind = 4, *k = j * MAX_AREA + a;
+        }
     for (int j = 0; j < nj; j++)
         for (int w = 0; w < 2; w++) {
             float d = jobs[j].st[w].set ? dxz(jobs[j].st[w].x, jobs[j].st[w].z, at[0], at[2]) : 1e9f;
@@ -1318,7 +1609,7 @@ static float place_yaw(void) {
     float c[2] = {d.x / 2, d.y / 2};
     double o[3], v[3];
     float yaw = ml_screen_ray(c, o, v) ? atan2f((float)v[0], (float)v[2]) : 0;
-    bool back = g_place && g_job >= 0 && g_job < nj && jobs[g_job].st[g_place - 1].back;
+    bool back = g_place && g_place < 3 && g_job >= 0 && g_job < nj && jobs[g_job].st[g_place - 1].back;
     return back ? wrap(yaw + (float)M_PI) : yaw;
 }
 
@@ -1336,13 +1627,19 @@ static void use(const float at[3], int hk, int hi) {
     }
     if (g_click) {
         g_click = 0;
-        if (g_place && g_job >= 0 && g_job < nj) {
+        if (g_place == 3 && g_job >= 0 && g_job < nj) {   // an area stick: placed in turn until the button again
+            Job &j = jobs[g_job];
+            if (j.na < MAX_AREA) {
+                float *q = j.area[j.na++];
+                q[0] = at[0], q[1] = at[1], q[2] = at[2], q[3] = at[1];
+            }
+        } else if (g_place && g_job >= 0 && g_job < nj) {
             Stick &s = jobs[g_job].st[g_place - 1];
             s.yaw = place_yaw();
             s.x = at[0], s.y = at[1], s.z = at[2], s.set = 1;
             g_place = 0;
-        } else if (hk == 3) {   // a job's stick: its job in the window
-            g_view = 2, g_job = hi / 2;
+        } else if (hk == 3 || hk == 4) {   // a job's stick: its job in the window
+            g_view = 2, g_job = hk == 3 ? hi / 2 : hi / MAX_AREA;
         } else if (hk == 1) {
             if (g_sel == hi) g_sel = -1;
             else join(g_sel, hi), g_sel = hi, g_net = nodes[hi].net;
@@ -1362,7 +1659,11 @@ static void use(const float at[3], int hk, int hi) {
     if (g_f_down && !was) g_f_since = now, g_f_kind = hk, g_f_k = hi, g_f_done = 0;
     if (g_f_down && !g_f_done && g_f_kind && now - g_f_since > HOLD) {
         if (g_f_kind == 3) jobs[g_f_k / 2].st[g_f_k % 2].set = 0;
-        else if (g_f_kind == 2) del_link(g_f_k);
+        else if (g_f_kind == 4) {
+            Job &j = jobs[g_f_k / MAX_AREA];
+            int a = g_f_k % MAX_AREA;
+            if (a < j.na) memmove(j.area[a], j.area[a + 1], sizeof j.area[0] * (j.na - a - 1)), j.na--;
+        } else if (g_f_kind == 2) del_link(g_f_k);
         else {
             if (g_sel == g_f_k) g_sel = -1;
             else if (g_sel > g_f_k) g_sel--;
@@ -1373,6 +1674,7 @@ static void use(const float at[3], int hk, int hi) {
     }
     if (!g_f_down && was && !g_f_done) {   // F short: what it aims at in the window; at nothing, none selected
         if (g_f_kind == 3) g_view = 2, g_job = g_f_k / 2, g_place = 0;
+        else if (g_f_kind == 4) g_view = 2, g_job = g_f_k / MAX_AREA, g_place = 0;
         else if (g_f_kind == 1) g_view = 1, g_sel = g_f_k, g_net = nodes[g_f_k].net;
         else g_sel = -1;
     }
@@ -1567,7 +1869,27 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
                 dl->AddText(ImVec2(q.x + 6, p.y - 4), IM_COL32(255, 255, 255, 230), bt);
             }
         }
+    for (int i = 0; i < nj; i++) {   // a load job's area: its sticks, and the line round it on the ground, closed from 3
+        const Job &j = jobs[i];
+        for (int n = 0; n < j.na; n++) {
+            const float *p = j.area[n], *q = j.area[(n + 1) % j.na];
+            if ((j.na > 2 || n + 1 < j.na) && screen(p[0], p[3] + 0.2f, p[2], a) && screen(q[0], q[3] + 0.2f, q[2], b))
+                dl->AddLine(a, b, col(j.col, 0.9f), 3);
+        }
+        for (int n = 0; n < j.na; n++) {
+            float w = stake(dl, j.area[n][0], j.area[n][3], j.area[n][2], j.col, false, 1, &b);
+            if (!w || !g_on) continue;
+            char t[48];
+            if (n) snprintf(t, sizeof t, "%d", n + 1);
+            else snprintf(t, sizeof t, "%s 1", j.name);
+            dl->AddText(ImVec2(b.x + w + 3, b.y - 14), col(j.col, 1), t);
+        }
+    }
     if (!g_on) return;
+    if (hk == 4 && !g_place) {
+        const float *q = jobs[hi / MAX_AREA].area[hi % MAX_AREA];
+        ring(dl, q[0], q[3], q[2], 4, IM_COL32(255, 255, 255, 150), 2);
+    }
     if (g_sel >= 0 && g_sel < nn) ring(dl, nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, 8, IM_COL32(255, 255, 255, 230), 3);
     if (hk == 1 && !g_place) ring(dl, nodes[hi].x, nodes[hi].y, nodes[hi].z, 4, IM_COL32(255, 255, 255, 150), 2);
     if (hk == 3 && !g_place) {
@@ -1580,13 +1902,19 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
         dl->PathArcTo(c, 14, (float)-M_PI / 2, (float)(-M_PI / 2 + f * 2 * M_PI), 32);
         dl->PathStroke(IM_COL32(255, 80, 60, 230), 4.0f);
     }
-    if (!have_at || ((hk == 1 || hk == 3) && !g_place)) return;
+    if (!have_at || ((hk == 1 || hk == 3 || hk == 4) && !g_place)) return;
     // the stick a click sets, half seen, and the stretch it joins with
     bool job = g_place && g_job >= 0 && g_job < nj;
     const float *c = job ? jobs[g_job].col : g_net < nnet ? nets[g_net].col : PALETTE[nnet % 8];
     bool moving = !job && ImGui::GetIO().KeyShift && g_sel >= 0;
-    if (job) ghost(dl, at[0], at[1], at[2], place_yaw(), c, 0.5f);
-    stake(dl, at[0], at[1], at[2], c, job, 0.5f, 0);
+    if (job && g_place < 3) ghost(dl, at[0], at[1], at[2], place_yaw(), c, 0.5f);
+    stake(dl, at[0], at[1], at[2], c, job && g_place < 3, 0.5f, 0);
+    if (job && g_place == 3 && jobs[g_job].na) {   // the area's line on to it, and back to its first stick
+        const Job &j = jobs[g_job];
+        const float *l = j.area[j.na - 1], *f = j.area[0];
+        if (screen(l[0], l[3] + 0.2f, l[2], a) && screen(at[0], at[1] + 0.2f, at[2], b)) dl->AddLine(a, b, col(c, 0.5f), 3);
+        if (j.na > 1 && screen(f[0], f[3] + 0.2f, f[2], a) && screen(at[0], at[1] + 0.2f, at[2], b)) dl->AddLine(a, b, col(c, 0.3f), 2);
+    }
     if (!job && !moving && g_sel >= 0 && screen(nodes[g_sel].x, nodes[g_sel].y + 0.3f, nodes[g_sel].z, a) &&
         screen(at[0], at[1] + 0.3f, at[2], b))
         dl->AddLine(a, b, col(c, 0.5f), 3);
@@ -1603,7 +1931,8 @@ static void group_box(void) {
     const float *c;
     if (g_place && g_job >= 0 && g_job < nj) {
         snprintf(name, sizeof name, "%s", jobs[g_job].name);
-        snprintf(count, sizeof count, "%s", g_place == 1 ? tr("load stick", "Ladepflock") : tr("unload stick", "Abladepflock"));
+        if (g_place == 3) snprintf(count, sizeof count, "%d %s", jobs[g_job].na, tr("area sticks", "Flächenpflöcke"));
+        else snprintf(count, sizeof count, "%s", g_place == 1 ? tr("load stick", "Ladepflock") : tr("unload stick", "Abladepflock"));
         c = jobs[g_job].col;
     } else if (g_net < nnet) {
         int n = 0;
@@ -1631,16 +1960,18 @@ static void group_box(void) {
 
 static void hints(int hk, int hi) {
     const char *lmb = ml_tr("LMB");
-    if (g_place) ml_hint(g_place == 1 ? tr("Place the load stick", "Ladepflock setzen") : tr("Place the unload stick", "Abladepflock setzen"), lmb);
-    if (g_place) ml_hint(tr("It drives in the way you look", "Fährt in Blickrichtung hinein"), tr("Camera", "Kamera"));
-    else if (hk == 3) ml_hint(tr("Show its job", "Auftrag zeigen"), lmb);
+    if (g_place == 3) ml_hint(tr("Place the next area stick", "Nächsten Flächenpflock setzen"), lmb);
+    else if (g_place) ml_hint(g_place == 1 ? tr("Place the load stick", "Ladepflock setzen") : tr("Place the unload stick", "Abladepflock setzen"), lmb);
+    if (g_place == 3) {
+    } else if (g_place) ml_hint(tr("It drives in the way you look", "Fährt in Blickrichtung hinein"), tr("Camera", "Kamera"));
+    else if (hk == 3 || hk == 4) ml_hint(tr("Show its job", "Auftrag zeigen"), lmb);
     else if (hk == 1 && g_sel == hi) ml_hint(tr("Deselect", "Abwählen"), lmb);
     else if (hk == 1) ml_hint(g_sel >= 0 ? tr("Join", "Verbinden") : tr("Select", "Auswählen"), lmb);
     else ml_hint(ml_tr("Place a stick"), lmb);
     if (g_sel >= 0 && !g_place) ml_hint(tr("Move the selected stick", "Gewählten Pflock versetzen"), "Shift");
     if (hk == 2) ml_hint(tr("Remove the stretch (hold)", "Strecke entfernen (halten)"), "F");
     else ml_hint(ml_tr("Remove a stick (hold)"), "F");
-    if (hk == 1 || hk == 3) ml_hint(tr("Settings", "Einstellungen"), "F");
+    if (hk == 1 || hk == 3 || hk == 4) ml_hint(tr("Settings", "Einstellungen"), "F");
     else if (g_sel >= 0) ml_hint(tr("Select none", "Nichts auswählen"), "F");
     ml_hint(tr("Next network", "Nächstes Netz"), "Tab");
     ml_hint(tr("Use the window", "Fenster bedienen"), "Alt");
@@ -1704,7 +2035,12 @@ static void lists(void) {
         ImGui::PopID();
     }
     if (ImGui::Button(tr("+ Haul material", "+ Material fahren"))) {
-        int k = add_job();
+        int k = add_job(HAUL);
+        if (k >= 0) g_job = k, g_view = 2, g_place = 0, save();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("+ Load material", "+ Material laden"))) {
+        int k = add_job(LOAD);
         if (k >= 0) g_job = k, g_view = 2, g_place = 0, save();
     }
     ImGui::Separator();
@@ -1791,6 +2127,10 @@ static void net_view(void) {
                                  "Tab: n\xc3\xa4" "chstes Netz."));
 }
 
+static void haul_load(Job &j);
+static void machines(Job &j);
+static void load_view(Job &j);
+
 static void job_view(void) {
     Job &j = jobs[g_job];
     if (ImGui::Button(tr("< Back", "< Zurück"))) g_view = 0, g_place = 0;
@@ -1814,7 +2154,8 @@ static void job_view(void) {
         save();
         return;
     }
-    for (int s = 0; s < 2; s++) {
+    if (j.type == LOAD) load_view(j);
+    for (int s = 0; s < 2 && j.type == HAUL; s++) {
         Stick &st = j.st[s];
         ImGui::PushID(s);
         ImGui::SeparatorText(s ? tr("Unload stick", "Abladepflock") : tr("Load stick", "Ladepflock"));
@@ -1854,6 +2195,11 @@ static void job_view(void) {
         }
         ImGui::PopID();
     }
+    if (j.type == HAUL) haul_load(j);
+    machines(j);
+}
+
+static void haul_load(Job &j) {
     ImGui::SeparatorText(tr("Load", "Ladung"));
     if (j.st[0].set && j.st[1].set && (!g_nprev[g_job][0] || !g_nprev[g_job][1]))
         ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The networks do not join the two sticks.", "Die Netze verbinden die zwei Pflöcke nicht."));
@@ -1861,6 +2207,11 @@ static void job_view(void) {
     ImGui::SliderFloat("##fill", &j.fill_t, 0, 60, j.fill_t > 0 ? "%.0f t" : tr("until Drive on", "bis Weiterfahren"));
     if (ImGui::IsItemDeactivatedAfterEdit()) save();
     // ponytail: tonnes only; the game's bed has no capacity figure (its load lies at repose over the bed's shape)
+}
+
+// The machines a job may take: a haul job haulers (machines with a bed), a load job excavators and wheel loaders; those
+// it has are shown whatever they are.
+static void machines(Job &j) {
     ImGui::SeparatorText(tr("Machines", "Maschinen"));
     // three columns, else a big site's list runs off the screen; the machine you sit in marked
     if (ImGui::BeginTable("##mach", 3, ImGuiTableFlags_SizingStretchSame)) {
@@ -1870,6 +2221,8 @@ static void job_view(void) {
             int mine = -1, other = -1;
             for (int k = 0; k < nd; k++)
                 if (drives[k].m == mc.m) (drives[k].job == g_job ? mine : other) = k;
+            bool fits = j.type == HAUL ? mc.type == M_HAULER : mc.type == M_EXCAVATOR || mc.type == M_LOADER;
+            if (!fits && mine < 0) continue;
             bool me = mc.m == g_cur;
             char label[96];
             snprintf(label, sizeof label, "%s %d%s", mc.kind[0] ? mc.kind : "machine", i, me ? tr(" (you)", " (du)") : "");
@@ -1881,7 +2234,10 @@ static void job_view(void) {
             if (me) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.85f, 0.3f, 1));
             if (ImGui::Checkbox(label, &on)) {
                 if (!on) del_drive(mine);
-                else if (other >= 0) drives[other].job = g_job, drives[other].phase = SPAWN, drives[other].np = 0;
+                else if (other >= 0) {
+                    drives[other].job = g_job, drives[other].phase = SPAWN, drives[other].np = 0;
+                    memset(&drives[other].dg, 0, sizeof drives[other].dg);
+                }
                 else if (nd < MAX_DRIVES) {
                     memset(&drives[nd], 0, sizeof drives[nd]);
                     drives[nd].m = mc.m, drives[nd].idx = i, drives[nd].job = g_job;
@@ -1905,6 +2261,50 @@ static void job_view(void) {
         }
         ImGui::PopID();
     }
+}
+
+// A load job's own settings: the haul job it loads, its area, how deep.
+static void load_view(Job &j) {
+    ImGui::SeparatorText(tr("Loads the haulers of", "Belädt die Muldenkipper von"));
+    ImGui::SetNextItemWidth(200);
+    if (ImGui::BeginCombo("##target", j.target >= 0 && j.target < nj ? jobs[j.target].name : tr("pick a haul job", "Fahrauftrag wählen"))) {
+        for (int k = 0; k < nj; k++)
+            if (jobs[k].type == HAUL && ImGui::Selectable(jobs[k].name, k == j.target)) j.target = k, save();
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", tr("as they stand at its load stick", "wenn sie an dessen Ladepflock stehen"));
+    ImGui::SeparatorText(tr("Area to dig", "Aushubfläche"));
+    bool placing = g_place == 3;
+    if (ImGui::Button(placing ? tr("Done", "Fertig") : j.na ? tr("Add sticks", "Pflöcke anfügen") : tr("Place sticks", "Pflöcke setzen")))
+        g_place = placing ? 0 : 3;
+    if (placing && !g_foot) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", tr("(on foot)", "(zu Fuß)"));
+    }
+    ImGui::SameLine();
+    ImGui::TextDisabled("%d %s", j.na, tr("sticks", "Pflöcke"));
+    if (j.na) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Remove the last", "Letzten entfernen"))) j.na--, save();
+        ImGui::SameLine();
+        if (ImGui::SmallButton(tr("Remove all", "Alle entfernen"))) j.na = 0, save();
+    }
+    if (j.na && j.na < 3) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("3 sticks or more close in an area.", "Erst ab 3 Pflöcken ist es eine Fläche."));
+    ImGui::SetNextItemWidth(200);
+    ImGui::SliderFloat("##depth", &j.depth, 0, 10, tr("%.1f m deep", "%.1f m tief"));
+    if (ImGui::IsItemDeactivatedAfterEdit()) save();
+    if (j.na) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s %.1f m", tr("below the sticks: down to height", "unter den Pflöcken: bis Höhe"), area_level(j));
+    }
+    ImGui::TextDisabled("%s", tr("The sticks join in the order placed. The excavator digs\n"
+                                 "from where it stands: park it by the area, the haul job's\n"
+                                 "load stick within 8 m of it. Wheel loaders: not yet.",
+                                 "Die Pfl\xc3\xb6" "cke verbinden sich in der Reihenfolge des Setzens.\n"
+                                 "Der Bagger gr\xc3\xa4" "bt von seinem Standplatz aus: neben der Fl\xc3\xa4" "che\n"
+                                 "abstellen, der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m\n"
+                                 "entfernt. Radlader: noch nicht."));
 }
 
 static void window(void) {
@@ -1995,6 +2395,7 @@ static void frame(void) {
     if (have) aimed(at, &hk, &hi), use(at, hk, hi);
     if (hk == 1 && hi >= nn) hk = 0;   // removed by use()
     if (hk == 2 && hi >= nl) hk = 0;
+    if (hk == 4 && (hi / MAX_AREA >= nj || hi % MAX_AREA >= jobs[hi / MAX_AREA].na)) hk = 0;
     if (g_on || g_show) draw(ImGui::GetBackgroundDrawList(), at, have, hk, hi);
     banner();
     if (!g_on) return;
@@ -2039,7 +2440,8 @@ uintptr_t ml_controlled(uintptr_t) { return 0; }
 void ml_pose(uintptr_t, double o[3]) { o[0] = S.x, o[1] = 0, o[2] = S.z; }
 float ml_yaw(uintptr_t) { return (float)S.yaw; }
 int ml_is_walker(uintptr_t) { return 0; }
-float ml_ground(uintptr_t, float x, float z) { return x >= 0 && z >= 0 && x <= s_map && z <= s_map ? 0 : NAN; }
+float (*s_hill)(float, float);   // the ground's height, 0 without
+float ml_ground(uintptr_t, float x, float z) { return x >= 0 && z >= 0 && x <= s_map && z <= s_map ? s_hill ? s_hill(x, z) : 0 : NAN; }
 int ml_place(uintptr_t, uintptr_t, float, float, float) { return 0; }
 }
 
@@ -2343,6 +2745,106 @@ int main() {
         if (side) assert(side == 1 ? mx > 359 : mx < 359);   // north-west bound, left is east
     }
     assert(down_speed(0) > 100 && down_speed(-0.1f) < s_max_kmh / 3.6f && down_speed(-0.3f) < 4);
+
+    // ---- a load job: its area, the spots it digs, the level; the arm; saved; an excavator on it ----
+    nn = nl = nd = 0, nj = 2, s_map = 1e9f;
+    jobs[0].paused = RUNNING;
+    Job &LJ = jobs[1];
+    memset(&LJ, 0, sizeof LJ);
+    snprintf(LJ.name, sizeof LJ.name, "Load 2");
+    LJ.type = LOAD, LJ.target = 0, LJ.depth = 0.5f;
+    static const float A[4][2] = {{8, 8}, {16, 8}, {16, 16}, {8, 16}};
+    for (auto &a : A) { float *q = LJ.area[LJ.na++]; q[0] = a[0], q[1] = 0, q[2] = a[1], q[3] = 0; }
+    assert(in_area(LJ, 12, 12) && !in_area(LJ, 7, 12) && !in_area(LJ, 12, 17));
+    assert(fabsf(area_level(LJ) + 0.5f) < 1e-5f);
+    {   // an L: its notch is not in it
+        Job c;
+        memset(&c, 0, sizeof c);
+        static const float C[6][2] = {{8, 8}, {16, 8}, {16, 12}, {12, 12}, {12, 16}, {8, 16}};
+        for (auto &a : C) c.area[c.na][0] = a[0], c.area[c.na++][2] = a[1];
+        assert(in_area(c, 10, 14) && !in_area(c, 14, 14) && in_area(c, 14, 10));
+    }
+    {   // a heap in the area: dug first; out of reach none, but cells left; at the level none left
+        float x, z;
+        int left;
+        s_hill = [](float x, float z) { return x > 10 && x < 12 && z > 10 && z < 14 ? 1.5f : 0.0f; };
+        assert(dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && x > 10 && x < 12 && left == 64);
+        assert(!dig_spot(LJ, 40, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 64);
+        s_hill = [](float, float) { return -0.45f; };
+        assert(!dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 0);
+        s_hill = 0;
+    }
+    for (float r = 3.5f; r <= 8.5f; r += 0.5f)   // the arm there and back, wherever the joints allow it
+        for (float h = -4; h <= 3; h += 0.5f) {
+            float b, st, r2, h2;
+            if (!arm_ik(r, h, &b, &st) || b <= JMIN[1] || b >= JMAX[1] || st <= JMIN[2] || st >= JMAX[2]) continue;
+            arm_fk(b, st, &r2, &h2);
+            assert(fabsf(r2 - r) < 0.01f && fabsf(h2 - h) < 0.01f);
+        }
+    snprintf(g_site_name, sizeof g_site_name, "apcheck");
+    save();
+    ::load();
+    assert(nj == 2 && jobs[0].type == HAUL && jobs[1].type == LOAD && jobs[1].target == 0 && jobs[1].na == 4 &&
+           fabsf(jobs[1].depth - 0.5f) < 1e-3f && jobs[1].area[2][0] == 16 && jobs[1].area[2][3] == 0);
+    remove(fp);
+    jobs[0].paused = jobs[1].paused = RUNNING;
+    {   // an excavator by the load stick takes it from no hauler
+        static uint8_t exc[0x2000];
+        Drive h;
+        memset(&h, 0, sizeof h);
+        h.m = (uintptr_t)s_mach;
+        nd = 1, memset(&drives[0], 0, sizeof drives[0]), drives[0].m = (uintptr_t)exc, drives[0].job = 1;
+        Stick here = {(float)S.x, 0, (float)S.z, 1, 0, NAN};
+        assert(!taken(here, h));
+        drives[0].job = 0;
+        assert(taken(here, h));
+        nd = 0;
+    }
+    {   // the excavator: its levers the other way round than the names say for slew and stick; it finds that out,
+        // digs a bucket, waits for a hauler, swings over its bed and tips
+        static uint8_t exc[0x2000];
+        float *jt = (float *)(exc + EXC_JOINTS);
+        jt[0] = 0, jt[1] = 0.52f, jt[2] = 2.09f, jt[3] = 1.75f;
+        static const int MAP[4] = {0, 1, 2, 3};
+        static const float SG[4] = {-1, 1, -1, 1}, RATE[4] = {0.6f, 0.27f, 0.45f, 1.0f};
+        S = {18, 12, 0, 0, 0};   // facing +z, the area to its left or right
+        static Drive e;
+        memset(&e, 0, sizeof e);
+        e.m = (uintptr_t)exc, e.job = 1, e.phase = DIGGING;
+        nd = 0;
+        int seen = 0, t = 0, waited = 0;
+        float low = 1e9f;
+        auto tick = [&]() {
+            uint8_t in[IN_SIZE] = {0};
+            dig(e, in);
+            for (int i = 0; i < 4; i++) {
+                float c;
+                memcpy(&c, in + IN_ARM[i], 4);
+                int q = MAP[i];
+                jt[q] = clampf(jt[q] + SG[i] * c * RATE[q] / 60, JMIN[q], JMAX[q]);
+            }
+            float r, h;
+            arm_fk(jt[1], jt[2], &r, &h);
+            low = fminf(low, h + FOOT_Y);
+            seen |= 1 << e.dg.step;
+            t++;
+        };
+        while (t < 60 * 120 && !(e.dg.step == D_WAIT && (waited += 1) > 120)) tick();
+        printf("excavator: levers %d%c %d%c %d%c %d%c, %d moved; at %.0f s waiting for a hauler: %s; the pin down to %.2f m\n",
+               e.dg.map[0], e.dg.sg[0] > 0 ? '+' : '-', e.dg.map[1], e.dg.sg[1] > 0 ? '+' : '-', e.dg.map[2],
+               e.dg.sg[2] > 0 ? '+' : '-', e.dg.map[3], e.dg.sg[3] > 0 ? '+' : '-', e.dg.moved, t / 60.0f,
+               e.dg.step == D_WAIT ? "yes" : "NO", low);
+        for (int i = 0; i < 4; i++) assert(e.dg.map[i] == MAP[i] && e.dg.sg[i] == SG[i]);
+        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.35f + PIN_UP + 0.3f);
+        nd = 1;   // a hauler at the load stick
+        memset(&drives[0], 0, sizeof drives[0]);
+        drives[0].m = (uintptr_t)s_mach, drives[0].job = 0, drives[0].phase = LOADING;
+        seen = 0, t = 0;
+        while (t < 60 * 60 && !((seen & (1 << D_DUMP)) && e.dg.step == D_PICK)) tick();
+        printf("a hauler come: %s\n", seen & (1 << D_DUMP) ? "swung over, tipped, digs on" : "NOT tipped");
+        assert((seen & (1 << D_SWING)) && (seen & (1 << D_DUMP)) && e.dg.step == D_PICK);
+        nd = 0;
+    }
     puts("autopilot self-check ok");
 }
 #endif
