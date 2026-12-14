@@ -209,6 +209,19 @@ in rad at `+0x28`, turning toward `input+4 * steer_max` at the steer rate (also 
 `steer_max_deg` is at `[machine + 0x1158] + 0x804`. The yaw the machine reports is the front body's: it swings by
 about half the articulation as the hauler steers, even standing.
 
+The hauler's body, from `machines/hauler.toml` in `data.pack`: the front 2.9 m long (`front_half` z 1.45), the rear
+4.15 m (`rear_half` z 2.075), 2.86 m wide; the front axle 0.425 m behind the front's middle, the rear bogie 0.5 m
+behind the rear's (`mid_axle_z` 0.405, `rear_axle_z` -1.405), track 2.18 m, `steer_max_deg` 45, `steer_rate` 0.6.
+Taking the joint at the front's back end (1.45 m) and the rear's front end, the front axle is 1.03 m ahead of it and
+the bogie 2.58 m behind: at full lock the front axle turns about 4.7 m, the bogie 4.0 m. The rear axles do not slide,
+so the bogie moves as a car's rear axle does, heading the rear's yaw (front yaw plus articulation); the autopilot plans
+and steers that point. Whether the machine's position is the front's middle is a guess the autopilot's drawings make.
+
+Brake and handbrake (`input+0x10`, `+0x14`: space, the pad's left d-pad) act alike in the shared drive code
+(`0x1002904e8`, `fmaxnm` of the two): either held while the machine is below 0.5 m/s (`+0x6ac` of the drive state)
+toggles the parking brake (`+0x5b1`, 0 parked) once per press (`+0x5b3`); held already as it stops, it parks. Any
+throttle releases it.
+
 The vtables are in `__DATA_CONST` (no RTTI); `examples/autopilot` takes them off the machines at run time and puts
 its own step in slot `0x18`. The rig (format-2 machines) is vtable step `0x10014acb8`.
 
