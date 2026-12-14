@@ -8,7 +8,9 @@
 // - Jobs. "Haul material": a load stick and an unload stick, striped in the job's colour, each driven up to forward
 //   or backing up; the machines; the load in tonnes a hauler waits for. Started, each machine is put at the load stick
 //   and shuttles: loads, drives over the networks to the unload stick, tips, drives back. The two ways show in the
-//   job's colour beside the stretches while the tool is in hand.
+//   job's colour beside the stretches while the tool is in hand. "Load material": an excavator digs an area into a
+//   haul job's haulers. "Grade": a dozer cuts and fills the ground to the game's own grade sticks of one colour, a
+//   road (lanes wide) or a plane, so many cm a pass; spoil goes into low spots on the way, else onto piles beside.
 // Each site has its own networks and jobs (autopilot-<site>.txt); the site's name comes from the game's own log.
 //
 // Dirt Town 0.2.x beta, macOS arm64; docs/REVERSE_ENGINEERING.md, "Machines", says how it was found. Every machine
@@ -43,6 +45,8 @@
 #define SITE_HAULERS 0x10ca8    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
 #define SITE_EXCAVATORS 0x10cc0 // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
 #define SITE_LOADERS 0x10b78    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
+#define SITE_DOZERS 0x10c90     // site: its dozers (0x100889bb0, the debug dump)
+#define GRADE_HOLD 0x5b4        // machine: u8, the game's own grade hold on (the dump's "grade_hold holding")
 #define EXC_JOINTS 0x1284       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
@@ -76,16 +80,18 @@ struct Stick { float x, y, z; int set, back; float yaw; int turn; };   // a job'
                                                             // yaw: the machine's on it, NAN: from the network
 enum { RUNNING, PAUSED, STOPPED };   // a job: paused, its machines stand and go on; stopped, they start at the load stick
 #define MAX_AREA 32
-enum { HAUL, LOAD };
+enum { HAUL, LOAD, GRADE };
 // A job. Haul: st[0] the load stick, st[1] the unload stick. Load: digs the area inside its sticks (x, y as placed, z,
 // the ground there now), in the order placed, down to depth below the sticks' mean height, into the haulers of haul
-// job target as they stand at its load stick.
+// job target as they stand at its load stick. Grade: a dozer cuts and fills the ground to the game's own grade sticks
+// of colour garea (a road lanes wide), depth at most a pass.
 struct Job {
     char name[32]; float col[3]; int paused; float fill_t; Stick st[2];
     int type, target; float depth; int na; float area[MAX_AREA][4];
+    int garea, lanes;
 };
 struct Way { float x, z; int rev; float y; };     // a planned point; rev: the stretch to it is backed up; y: ground
-enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING };
+enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING, GRADING };
 // An excavator's dig cycle: calibrated (which input moves which joint, which way), then over and over: pick a spot,
 // over it, the bucket down into it, dragged in, curled, up; a hauler at the load stick waited for, swung over its bed,
 // tipped out.
@@ -94,6 +100,20 @@ struct Dig {
     int step, t, cal, moved, follows, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
     float sg[4], j0[4], yaw0, x, z, cut, want[4], t0;   // follows: ml_yaw turns with the house (+1, -1) or not (0);
 };                                                       // the spot and the cut's height; t0: the hauler's t, tipping
+// A dozer's grading: the push it works, as legs: each a line of points a metre apart, driven forward or backed up
+// (rev), the blade raised or (blade) its edge on bt there (NAN: on the ground, carrying what it has). Piles: where it
+// left spoil, to fill from later (ponytail: not saved; lost with a restart).
+#define MAX_BT 160
+struct GLeg { int n, rev, blade; float x[MAX_BT], z[MAX_BT], bt[MAX_BT]; };
+struct Pile { float x, z, base; };   // base: the ground there before
+enum { G_CAL, G_RUN };
+struct Grade {
+    int step, t, need, wait, nleg, leg, i, pivot, strip, flat, fflat, npile, done;
+    float tsg, fsg, x0, z0, yaw0, px, pz, boff, stall, stuck, last, flast;   // tsg: 1 when the tracks' steer > 0 turns the
+    uint64_t skip;                                                    // yaw down; fsg: -1 when they drive backwards
+    GLeg legs[4];                                                     // skip: strips given up on, no headway there
+    Pile pile[16];
+};
 struct Drive {                                    // a machine working a job
     uintptr_t m;
     int idx, job, phase, go, replan, fell;        // idx: its place in the site's machines, to find it again
@@ -110,6 +130,7 @@ struct Drive {                                    // a machine working a job
     float bt, bw;                                   // s: no headway with the throttle open; left to wait, blocked
     char status[96];
     Dig dg;                                         // a load job's excavator
+    Grade gr;                                       // a grade job's dozer
 };
 
 static Net nets[MAX_NETS];
@@ -169,9 +190,39 @@ static int in_list(uintptr_t m, int off) {
         if (*p == m) return 1;
     return 0;
 }
-enum { M_OTHER, M_HAULER, M_EXCAVATOR, M_LOADER };
+enum { M_OTHER, M_HAULER, M_EXCAVATOR, M_LOADER, M_DOZER };
 static int mtype(uintptr_t m) {
-    return in_list(m, SITE_HAULERS) ? M_HAULER : in_list(m, SITE_EXCAVATORS) ? M_EXCAVATOR : in_list(m, SITE_LOADERS) ? M_LOADER : M_OTHER;
+    return in_list(m, SITE_HAULERS) ? M_HAULER : in_list(m, SITE_EXCAVATORS) ? M_EXCAVATOR : in_list(m, SITE_LOADERS) ? M_LOADER
+         : in_list(m, SITE_DOZERS) ? M_DOZER : M_OTHER;
+}
+
+// The game's grade sticks (belt slot 5), read in the site's step for the frame and the dozers: 8 colours, each a road
+// or a plane (pad), each stick with a mark, the height wanted there. docs/REVERSE_ENGINEERING.md, "Grade sticks".
+#define SITE_GRADE 0x14c8      // site: 8 areas, 0x20 each: u8 road (1) or pad (0), u32 next id, std::vector<GStick>
+#define SITE_GRADE_COL 0x124c  // site: float r, g, b per area
+#define MAX_GS 256             // the game's own limit of sticks in an area
+struct GStick { float x, z, mark, foot; int32_t steps; uint32_t id; };   // 0x18 bytes, as the game keeps them
+struct GArea { int road, n; float col[3], x[MAX_GS], z[MAX_GS], y[MAX_GS]; };   // y: the mark; in the order placed
+static GArea g_ga[8];
+
+static void read_grade(uintptr_t site) {
+    for (int a = 0; a < 8; a++) {
+        GArea &g = g_ga[a];
+        const uint8_t *b = (const uint8_t *)site + SITE_GRADE + 0x20 * a;
+        const GStick *s0 = *(GStick *const *)(b + 8), *s1 = *(GStick *const *)(b + 16);
+        size_t bytes = s0 && s1 > s0 ? (size_t)((const char *)s1 - (const char *)s0) : 0;
+        static uint32_t id[MAX_GS];
+        g.n = 0, g.road = b[0] == 1;
+        memcpy(g.col, (const void *)(site + SITE_GRADE_COL + 12 * a), sizeof g.col);
+        if (bytes % sizeof(GStick) || bytes / sizeof(GStick) > MAX_GS) continue;   // not the layout looked for
+        for (size_t i = 0; i < bytes / sizeof(GStick); i++) {   // by id: the order placed
+            const GStick &s = s0[i];
+            if (!isfinite(s.x) || !isfinite(s.z) || !isfinite(s.mark)) continue;
+            int k = g.n++;
+            for (; k > 0 && id[k - 1] > s.id; k--) id[k] = id[k - 1], g.x[k] = g.x[k - 1], g.z[k] = g.z[k - 1], g.y[k] = g.y[k - 1];
+            id[k] = s.id, g.x[k] = s.x, g.z[k] = s.z, g.y[k] = s.mark;
+        }
+    }
 }
 
 // Tonnes in a hauler's bed, -1 for other machines.
@@ -219,6 +270,7 @@ static void save(void) {
             fprintf(f, " %.2f %.2f %.2f %d %d %.4f", j.st[s].x, j.st[s].y, j.st[s].z, j.st[s].set, j.st[s].back, j.st[s].yaw);
         fprintf(f, " %s\njt %d %d\n", j.name, j.st[0].turn, j.st[1].turn);
         if (j.type == LOAD) fprintf(f, "jl %d %.2f\n", j.target, j.depth);
+        if (j.type == GRADE) fprintf(f, "jg %d %.3f %d\n", j.garea, j.depth, j.lanes);
         for (int a = 0; j.type == LOAD && a < j.na; a++) fprintf(f, "ja %.2f %.2f %.2f\n", j.area[a][0], j.area[a][1], j.area[a][2]);
     }
     // ponytail: a machine is found again by its place in the site's machines; by more if that turns out to move
@@ -240,10 +292,11 @@ static int add_job(int type) {
     if (nj == MAX_JOBS) return -1;
     Job &j = jobs[nj];
     memset(&j, 0, sizeof j);
-    snprintf(j.name, sizeof j.name, type == LOAD ? "Load %d" : "Haul %d", nj + 1);
+    snprintf(j.name, sizeof j.name, type == LOAD ? "Load %d" : type == GRADE ? "Grade %d" : "Haul %d", nj + 1);
     memcpy(j.col, PALETTE[(nj + 4) % 8], sizeof j.col);
     j.paused = STOPPED, j.fill_t = 20, j.st[0].yaw = j.st[1].yaw = NAN;
-    j.type = type, j.target = -1, j.depth = 1;
+    j.type = type, j.target = -1, j.depth = type == GRADE ? 0.1f : 1, j.lanes = 2;
+    for (int a = 7; a >= 0; a--) if (g_ga[a].n) j.garea = a;   // the first colour with sticks
     for (int k = nj - 1; type == LOAD && k >= 0 && j.target < 0; k--) if (jobs[k].type == HAUL) j.target = k;   // the last
     return nj++;                                                                                                // haul job
 }
@@ -287,6 +340,10 @@ static void load(void) {
             jobs[nj++] = j;
         else if (nj && sscanf(line, "jt %d %d", &a, &b) == 2) jobs[nj - 1].st[0].turn = a, jobs[nj - 1].st[1].turn = b;
         else if (nj && sscanf(line, "jl %d %f", &a, &j.depth) == 2) jobs[nj - 1].type = LOAD, jobs[nj - 1].target = a, jobs[nj - 1].depth = j.depth;
+        else if (nj && sscanf(line, "jg %d %f %d", &a, &j.depth, &b) == 3) {
+            Job &q = jobs[nj - 1];
+            q.type = GRADE, q.garea = a & 7, q.depth = clampf(j.depth, 0.01f, 1), q.lanes = b < 1 ? 1 : b > 8 ? 8 : b;
+        }
         else if (nj && jobs[nj - 1].na < MAX_AREA && sscanf(line, "ja %f %f %f", &v.x, &v.y, &v.z) == 3) {
             float *q = jobs[nj - 1].area[jobs[nj - 1].na++];
             q[0] = v.x, q[1] = v.y, q[2] = v.z, q[3] = v.y;
@@ -831,9 +888,9 @@ static float point_speed(const Drive &d, int k) {
     return lim;
 }
 
-static int taken(const Stick &s, const Drive &self) {   // by a hauler; the excavator loading there takes nothing
+static int taken(const Stick &s, const Drive &self) {   // by a hauler; the excavator loading there takes nothing, nor a dozer
     for (int i = 0; i < nd; i++) {
-        if (!drives[i].m || drives[i].m == self.m || jobs[drives[i].job].type == LOAD) continue;
+        if (!drives[i].m || drives[i].m == self.m || jobs[drives[i].job].type != HAUL) continue;
         Pose p = pose(drives[i].m);
         if (dxz((float)p.x, (float)p.z, s.x, s.z) < CLEAR) return 1;
     }
@@ -1261,6 +1318,440 @@ static void dig(Drive &d, uint8_t *in) {
     memcpy(in + IN_BRAKE, &zero, 4), memcpy(in + IN_HANDBRAKE, &zero, 4);
 }
 
+// ---- grading: a dozer cuts and fills the ground to the game's own grade sticks ----
+
+#define LANE_W 3.25f     // m: a lane (roads.toml, street lane_width)
+#define PASS_W 3.6f      // m: a pass: the blade's 4.08 m (dozer.toml) less some overlap
+#define GRADE_TOL 0.05f  // m: this near the target is done
+#define BLADE_EDGE 0x1001d8520   // dozer: its blade's lowest point, world double x, y, z, w, returned through x8 (the
+                                 // debug dump's "blade_edge"; the game's own grade hold servos lift on its y, 0x1001d9608)
+static float s_blade_m3 = 3;     // m³ the blade pushes before it carries it off (ponytail: the game has no figure)
+
+// The ground wanted, from one colour's sticks. ponytail: how the game itself joins its sticks was not found; this is
+// a model of it: a road runs through its sticks in the order placed, level across, lanes * LANE_W wide, its height
+// in a straight line from stick to stick; a pad is the plane that fits its sticks' marks best, inside their hull.
+struct Surf { int road, n, nh; float hw, a, b, c, x[MAX_GS], z[MAX_GS], y[MAX_GS], hx[MAX_GS], hz[MAX_GS]; };
+static float cross3(float ax, float az, float bx, float bz, float px, float pz) { return (bx - ax) * (pz - az) - (bz - az) * (px - ax); }
+static int surf(const GArea &g, int lanes, Surf &s) {
+    s.road = g.road, s.n = g.n, s.nh = 0, s.hw = clampf((float)lanes, 1, 8) * LANE_W / 2, s.a = s.b = s.c = 0;
+    memcpy(s.x, g.x, sizeof s.x), memcpy(s.z, g.z, sizeof s.z), memcpy(s.y, g.y, sizeof s.y);
+    if (s.road) return s.n >= 2;
+    if (s.n < 3) return 0;
+    float mx = 0, mz = 0, my = 0, xx = 0, xz = 0, zz = 0, xy = 0, zy = 0;
+    for (int i = 0; i < s.n; i++) mx += s.x[i] / s.n, mz += s.z[i] / s.n, my += s.y[i] / s.n;
+    for (int i = 0; i < s.n; i++) {
+        float dx = s.x[i] - mx, dz = s.z[i] - mz, dy = s.y[i] - my;
+        xx += dx * dx, xz += dx * dz, zz += dz * dz, xy += dx * dy, zy += dz * dy;
+    }
+    float det = xx * zz - xz * xz;
+    if (det > 1e-4f * (xx + zz) * (xx + zz)) s.b = (xy * zz - zy * xz) / det, s.c = (zy * xx - xy * xz) / det;
+    s.a = my - s.b * mx - s.c * mz;
+    static int o[MAX_GS];   // the hull: Andrew's monotone chain, counter-clockwise
+    static float H[2 * MAX_GS][2];
+    for (int i = 0; i < s.n; i++) {
+        int k = i;
+        for (; k > 0 && (s.x[o[k - 1]] > s.x[i] || (s.x[o[k - 1]] == s.x[i] && s.z[o[k - 1]] > s.z[i])); k--) o[k] = o[k - 1];
+        o[k] = i;
+    }
+    int k = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int q = pass ? s.n - 2 : 0, lo = pass ? k + 1 : 2; pass ? q >= 0 : q < s.n; q += pass ? -1 : 1) {
+            float px = s.x[o[q]], pz = s.z[o[q]];
+            while (k >= lo && cross3(H[k - 2][0], H[k - 2][1], H[k - 1][0], H[k - 1][1], px, pz) <= 0) k--;
+            H[k][0] = px, H[k][1] = pz, k++;
+        }
+    for (int q = 0; q + 1 < k && s.nh < MAX_GS; q++) s.hx[s.nh] = H[q][0], s.hz[s.nh++] = H[q][1];
+    return s.nh >= 3;
+}
+
+// The height wanted at x, z; NAN outside.
+static float surf_y(const Surf &s, float x, float z) {
+    if (!s.road) {
+        for (int i = 0; i < s.nh; i++) {
+            int k = (i + 1) % s.nh;
+            if (cross3(s.hx[i], s.hz[i], s.hx[k], s.hz[k], x, z) < -1e-3f) return NAN;
+        }
+        return s.nh >= 3 ? s.a + s.b * x + s.c * z : NAN;
+    }
+    float best = s.hw, y = NAN;
+    for (int i = 0; i + 1 < s.n; i++) {
+        float dx = s.x[i + 1] - s.x[i], dz = s.z[i + 1] - s.z[i], l2 = dx * dx + dz * dz;
+        if (l2 < 1e-6f) continue;
+        float u = ((x - s.x[i]) * dx + (z - s.z[i]) * dz) / l2;
+        if ((u < 0 && i == 0) || (u > 1 && i + 2 == s.n)) continue;   // square ends
+        u = clampf(u, 0, 1);
+        float d = dxz(x, z, s.x[i] + dx * u, s.z[i] + dz * u);
+        if (d <= best) best = d, y = s.y[i] + (s.y[i + 1] - s.y[i]) * u;
+    }
+    return y;
+}
+
+// The passes: lines a blade's width apart, each a station a metre, its target height. A road's run along it (side,
+// edge: to which side, +1 left, and how far its edge is); a pad's along its hull's longest side, across it.
+#define MAX_STRIPS 64
+#define MAX_ST 512
+struct Strip { int n; float side, edge, x[MAX_ST], z[MAX_ST], t[MAX_ST]; };
+static Strip g_strip[MAX_STRIPS];
+static int strips(const Surf &s, Strip *out) {
+    int ns = 0;
+    if (s.road) {
+        int m = (int)fminf(MAX_STRIPS, fmaxf(1, ceilf(2 * s.hw / PASS_W - 0.01f)));
+        for (int i = 0; i < m; i++) {
+            Strip &st = out[ns++];
+            float o = -s.hw + (i + 0.5f) * 2 * s.hw / m;
+            st.n = 0, st.side = o >= 0 ? 1.0f : -1.0f, st.edge = s.hw - fabsf(o);
+            for (int k = 0; k + 1 < s.n; k++) {
+                float dx = s.x[k + 1] - s.x[k], dz = s.z[k + 1] - s.z[k], l = hypotf(dx, dz);
+                if (l < 1e-3f) continue;
+                float lx = dz / l * o, lz = -dx / l * o;   // left: (cos yaw, -sin yaw), as rs_plan's
+                int steps = (int)ceilf(l);
+                for (int q = st.n ? 1 : 0; q <= steps && st.n < MAX_ST; q++) {
+                    float f = (float)q / steps;
+                    st.x[st.n] = s.x[k] + dx * f + lx, st.z[st.n] = s.z[k] + dz * f + lz, st.t[st.n] = s.y[k] + (s.y[k + 1] - s.y[k]) * f;
+                    st.n++;
+                }
+            }
+        }
+        return ns;
+    }
+    if (s.nh < 3) return 0;
+    int e = 0;
+    float best = 0;
+    for (int i = 0; i < s.nh; i++) {
+        float l = dxz(s.hx[i], s.hz[i], s.hx[(i + 1) % s.nh], s.hz[(i + 1) % s.nh]);
+        if (l > best) best = l, e = i;
+    }
+    float ux = (s.hx[(e + 1) % s.nh] - s.hx[e]) / best, uz = (s.hz[(e + 1) % s.nh] - s.hz[e]) / best, vx = uz, vz = -ux;
+    float c0 = 1e9f, c1 = -1e9f, t0 = 1e9f, t1 = -1e9f;
+    for (int i = 0; i < s.nh; i++) {
+        float c = s.hx[i] * vx + s.hz[i] * vz, t = s.hx[i] * ux + s.hz[i] * uz;
+        c0 = fminf(c0, c), c1 = fmaxf(c1, c), t0 = fminf(t0, t), t1 = fmaxf(t1, t);
+    }
+    int m = (int)fminf(MAX_STRIPS, fmaxf(1, ceilf((c1 - c0) / PASS_W - 0.01f)));
+    for (int i = 0; i < m; i++) {
+        Strip &st = out[ns];
+        float c = c0 + (i + 0.5f) * (c1 - c0) / m;
+        st.n = 0, st.side = 0, st.edge = 0;
+        for (float t = floorf(t0); t <= t1 + 1 && st.n < MAX_ST; t += 1) {
+            float x = c * vx + t * ux, z = c * vz + t * uz, y = surf_y(s, x, z);
+            if (isfinite(y)) st.x[st.n] = x, st.z[st.n] = z, st.t[st.n++] = y;
+        }
+        if (st.n >= 2) ns++;
+    }
+    return ns;
+}
+
+// A strip's ground now, across the blade at each station (left, middle, right); a missing ground reads as the target.
+static float g_gs[MAX_ST][3];
+static void sample(const Strip &st) {
+    for (int k = 0; k < st.n; k++) {
+        int a = k > 0 ? k - 1 : k, b = k + 1 < st.n ? k + 1 : k;
+        float dx = st.x[b] - st.x[a], dz = st.z[b] - st.z[a], l = hypotf(dx, dz);
+        if (l < 1e-3f) dx = 0, dz = l = 1;
+        for (int q = 0; q < 3; q++) g_gs[k][q] = ground(st.x[k] + dz / l * (q - 1) * 1.5f, st.z[k] - dx / l * (q - 1) * 1.5f, st.t[k]);
+    }
+}
+static float hi_at(int k) { return fmaxf(g_gs[k][0], fmaxf(g_gs[k][1], g_gs[k][2])); }
+static float lo_at(int k) { return fminf(g_gs[k][0], fminf(g_gs[k][1], g_gs[k][2])); }
+static float cut_at(int k, float b) {   // m³ a metre of the pass cuts with the blade's edge at b, and fills
+    float v = 0;
+    for (int q = 0; q < 3; q++) v += fmaxf(0, g_gs[k][q] - b);
+    return v * PASS_W / 3;
+}
+static float fill_at(int k, float b) {
+    float v = 0;
+    for (int q = 0; q < 3; q++) v += fmaxf(0, b - g_gs[k][q]);
+    return v * PASS_W / 3;
+}
+
+static void leg_pt(GLeg &L, float x, float z, float bt) {
+    if (L.n < MAX_BT) L.x[L.n] = x, L.z[L.n] = z, L.bt[L.n] = bt, L.n++;
+}
+static GLeg &new_leg(Grade &g, int rev, int blade) {
+    GLeg &L = g.legs[g.nleg < 4 ? g.nleg++ : 3];
+    L.n = 0, L.rev = rev, L.blade = blade;
+    return L;
+}
+// A leg to tx, tz, the blade raised: backed up when that lies behind, near its line.
+static void travel(Grade &g, float x, float z, float yaw, float tx, float tz) {
+    float d = dxz(x, z, tx, tz);
+    if (d < 1) return;
+    GLeg &L = new_leg(g, d < 40 && fabsf(wrap(atan2f(tx - x, tz - z) - yaw - (float)M_PI)) < 0.6f, 0);
+    int n = (int)fminf(ceilf(d), MAX_BT - 1);
+    for (int q = 0; q <= n; q++) leg_pt(L, x + (tx - x) * q / n, z + (tz - z) * q / n, NAN);
+}
+static void tangent(const Strip &st, int k, int dir, float *ux, float *uz) {   // the way along it at k, dir
+    int a = clampf(k - dir, 0, st.n - 1), b = clampf(k + dir, 0, st.n - 1);
+    float dx = st.x[b] - st.x[a], dz = st.z[b] - st.z[a], l = fmaxf(hypotf(dx, dz), 1e-3f);
+    *ux = dx / l, *uz = dz / l;
+}
+// What lies on a pile now, m³: measured from the ground within 4 m, not counted (the count drifts from the ground).
+static float pile_vol(const Pile &p) {
+    float v = 0;
+    for (int i = -4; i <= 4; i++)
+        for (int k = -4; k <= 4; k++) v += fmaxf(0, ground(p.x + i, p.z + k, p.base) - p.base);
+    return v;
+}
+static void add_pile(Grade &g, float x, float z) {
+    for (int p = 0; p < g.npile; p++) if (dxz(g.pile[p].x, g.pile[p].z, x, z) < 4) return;   // onto one there
+    int at = g.npile < 16 ? g.npile++ : 0;
+    for (int p = 1; at == 0 && p < 16; p++) if (pile_vol(g.pile[p]) < pile_vol(g.pile[at])) at = p;   // 16: the least
+    g.pile[at] = {x, z, ground(x, z, 0)};                                                              // one's spot
+}
+
+// Every push ends off the ground graded, so what is still on the blade falls where it does no harm: a road's veering
+// off over its edge (no turn on the spot full: it would spill), a pad's on along the strip and off its end, its blade
+// over the ground there. A pile is noted where it falls when the blade has some on it by the count.
+static void push_off(Grade &g, GLeg &L, const Strip &st, int kl, int dir, float load) {
+    float ux, uz, px, pz;
+    if (st.edge > 0 && kl + dir >= 0 && kl + dir < st.n) {
+        tangent(st, kl, dir, &ux, &uz);
+        float nx = uz * st.side, nz = -ux * st.side, out = st.edge + PASS_W / 2 + 2;   // left as in strips()
+        px = st.x[kl], pz = st.z[kl];
+        for (float q = 1, lat = 0; lat < out && L.n < MAX_BT; q += 1) {
+            lat = fminf(out, q * q / 16);   // a curve of about 8 m radius
+            float sx = st.x[kl] + ux * q + nx * lat, sz = st.z[kl] + uz * q + nz * lat;
+            leg_pt(L, sx, sz, lat < st.edge + PASS_W / 2 ? fmaxf(st.t[kl], ground(sx, sz, st.t[kl])) : NAN);
+            px = sx + nx * 1.5f, pz = sz + nz * 1.5f;
+        }
+    } else {
+        int k = kl + dir;
+        for (; k >= 0 && k < st.n && L.n < MAX_BT - 5; k += dir) leg_pt(L, st.x[k], st.z[k], fmaxf(st.t[k], hi_at(k)));
+        k = (int)clampf(k - dir, 0, st.n - 1);
+        tangent(st, k, dir, &ux, &uz);
+        for (int q = 1; q <= 4; q++) leg_pt(L, st.x[k] + ux * q, st.z[k] + uz * q, NAN);
+        px = st.x[k] + ux * 5.5f, pz = st.z[k] + uz * 5.5f;
+    }
+    if (load >= 0.05f) add_pile(g, px, pz);
+}
+
+// The next push on a (sampled) strip with ground too high: from its first spot too high, in the way that carries the
+// spoil toward the strip's low spots (else toward its nearer end), the edge depth below the ground at most and never
+// below the target. Full, it carries on to a low spot within 20 m, else out: a road's over its edge to the side, a
+// pad's off the strip's end; there it leaves a pile. x, z, yaw: the dozer now; ahead: its blade's edge ahead of it.
+static int plan_push(Grade &g, const Strip &st, float depth, float x, float z, float yaw, float ahead) {
+    int n = st.n, k0 = -1, k1 = -1;
+    float cc = 0, cw = 0, fc = 0, fw = 0;
+    for (int k = 0; k < n; k++) {
+        float c = hi_at(k) - st.t[k], f = st.t[k] - lo_at(k);
+        if (c > GRADE_TOL) cc += k * c, cw += c, k1 = k, k0 = k0 < 0 ? k : k0;
+        if (f > GRADE_TOL) fc += k * f, fw += f;
+    }
+    if (cw <= 0) return 0;
+    int dir = fw > 0 ? (fc / fw > cc / cw ? 1 : -1) : (cc / cw < n / 2.0f ? -1 : 1);
+    int ks = (int)clampf((dir > 0 ? k0 : k1) - 2 * dir, 0, n - 1);
+    float ux, uz;
+    tangent(st, ks, dir, &ux, &uz);
+    travel(g, x, z, yaw, st.x[ks] - ux * (ahead + 2), st.z[ks] - uz * (ahead + 2));
+    GLeg &L = new_leg(g, 0, 1);
+    float load = 0, cap = s_blade_m3;
+    int k = ks, kl = ks;
+    for (; k >= 0 && k < n && L.n < MAX_BT - 12; k += dir) {
+        float t = st.t[k], h = hi_at(k), b = h > t + GRADE_TOL ? (load < cap ? fmaxf(t, h - depth) : h) : t;   // full:
+        float c = cut_at(k, b), f = fminf(fill_at(k, b), load + c);                                        // over it
+        load += c - f, kl = k;
+        leg_pt(L, st.x[k], st.z[k], b);
+        int kn = k + dir, cut_next = kn >= 0 && kn < n && hi_at(kn) > st.t[kn] + GRADE_TOL;
+        if (load >= cap || ((k - (dir > 0 ? k1 : k0)) * dir >= 0 && !cut_next)) {   // full, or past the cut
+            if (load < 0.05f) break;                                                // empty: done
+            int low = 0;   // on to a low spot near, else out
+            for (int q = kn; q >= 0 && q < n && abs(q - k) <= 20 && !low; q += dir) low = lo_at(q) < st.t[q] - GRADE_TOL;
+            if (!low) break;
+        }
+    }
+    push_off(g, L, st, kl, dir, load);
+    return L.n >= 2;
+}
+
+// No ground left too high: a push from a pile to a low spot, the nearest for what the pile holds, along its strip from there until the
+// blade is empty. 0 when there is no pile left (*short: m³ still missing then).
+static int plan_fill(Grade &g, int ns, float x, float z, float yaw, float ahead, float *missing) {
+    float best = 1e30f, have[16];
+    int bs = -1, bk = -1, bp = -1;
+    *missing = 0;
+    for (int p = 0; p < g.npile; p++) have[p] = pile_vol(g.pile[p]);
+    for (int si = 0; si < ns; si++) {
+        const Strip &st = g_strip[si];
+        sample(st);
+        for (int k = 0; k < st.n; k++) {
+            if (lo_at(k) >= st.t[k] - GRADE_TOL) continue;
+            *missing += fill_at(k, st.t[k]);
+            for (int p = 0; p < g.npile; p++) {
+                float d = dxz(g.pile[p].x, g.pile[p].z, st.x[k], st.z[k]) / fminf(have[p], s_blade_m3);   // m a m³
+                if (have[p] > 0.5f && d < best) best = d, bs = si, bk = k, bp = p;
+            }
+        }
+    }
+    if (bs < 0) return 0;
+    const Strip &st = g_strip[bs];
+    sample(st);
+    Pile &p = g.pile[bp];
+    float dx = st.x[bk] - p.x, dz = st.z[bk] - p.z, l = fmaxf(hypotf(dx, dz), 1e-3f), ux = dx / l, uz = dz / l;
+    travel(g, x, z, yaw, p.x - ux * (ahead + 3), p.z - uz * (ahead + 3));
+    GLeg &L = new_leg(g, 0, 1);
+    for (float q = -1.5f; q < l; q += 1)   // through the pile on its base, then carried on the ground (above it, the
+        leg_pt(L, p.x + ux * q, p.z + uz * q, q < 3 ? p.base : NAN);   // spoil would spread on the way)
+    float load = fminf(have[bp], s_blade_m3);
+    int dir = bk + 1 < st.n && lo_at(bk + 1) < st.t[bk + 1] - GRADE_TOL ? 1 : -1, kl = bk;
+    for (int k = bk; k >= 0 && k < st.n && load > 0.05f && L.n < MAX_BT - 20; k += dir) {
+        load -= fminf(fill_at(k, st.t[k]), load), kl = k;
+        leg_pt(L, st.x[k], st.z[k], st.t[k]);
+    }
+    push_off(g, L, st, kl, dir, load);
+    return L.n >= 2;
+}
+
+#ifndef AP_SELFTEST
+struct EdgeRet { double x, y, z; uint64_t w; };   // not all doubles: so returned through x8, as the game's
+static int blade_edge(uintptr_t m, float e[3]) {
+    static const uint8_t CODE[16] = {0x00, 0x18, 0xc5, 0x3d, 0x01, 0x1c, 0xc5, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0xe8, 0x49, 0xf9};
+    static int ok = -1;
+    if (ok < 0 && !(ok = !memcmp((const void *)(BLADE_EDGE + ml_slide()), CODE, sizeof CODE)))
+        ml_log("autopilot: the dozer's blade edge is not at 0x%lx in this build: no grading", (unsigned long)BLADE_EDGE);
+    if (!ok || !in_list(m, SITE_DOZERS)) return 0;
+    EdgeRet r = ((EdgeRet (*)(uintptr_t))(BLADE_EDGE + ml_slide()))(m);
+    Pose p = pose(m);
+    e[0] = (float)r.x, e[1] = (float)r.y, e[2] = (float)r.z;
+    return isfinite(e[0]) && isfinite(e[1]) && isfinite(e[2]) && dxz(e[0], e[2], (float)p.x, (float)p.z) < 10;
+}
+#else
+static float s_edge[3];   // the self-check's dozer
+static int blade_edge(uintptr_t, float e[3]) { memcpy(e, s_edge, sizeof s_edge); return 1; }
+#endif
+
+// The next push for a grade job's dozer, from the ground as it is now: the first strip from the last one on that has
+// ground too high; none left, a fill from a pile; none, done (looked at again in 10 s).
+static void grade_plan(Drive &d, const Job &j) {
+    Grade &g = d.gr;
+    static Surf s;
+    Pose p = pose(d.m);
+    float e[3], x = (float)p.x, z = (float)p.z, yaw = ml_yaw(d.m);
+    float ahead = blade_edge(d.m, e) ? dxz(e[0], e[2], x, z) : 3.5f;
+    g.nleg = g.leg = g.i = 0, g.pivot = 1, g.boff = 0, g.stall = 0, g.stuck = 0, g.need = 0, g.done = 0;
+    if (!surf(g_ga[j.garea & 7], j.lanes, s)) {
+        snprintf(d.status, sizeof d.status, "%s", g_ga[j.garea & 7].road ? "place 2 or more grade sticks of its colour"
+                                                                         : "place 3 or more grade sticks of its colour");
+        g.wait = 120;
+        return;
+    }
+    int ns = strips(s, g_strip);
+    for (int q = 0; q < ns; q++) {
+        int si = (g.strip + q) % ns;
+        if (si < 64 && (g.skip >> si & 1)) continue;
+        const Strip &st = g_strip[si];
+        sample(st);
+        float left = 0;
+        for (int k = 0; k < st.n; k++) if (hi_at(k) > st.t[k] + GRADE_TOL) left += cut_at(k, st.t[k]);
+        if (left <= 0) continue;
+        if (si != g.strip || g.last == 0) g.strip = si, g.flat = 0, g.last = 1e30f;
+        if (left < g.last * 0.97f) g.flat = 0, g.last = left;
+        else if (++g.flat >= 6) {   // six pushes and no less to cut here than at best: given up on
+            g.skip |= 1ull << si;
+            ml_log("autopilot: %s: strip %d: no headway, %.1f m³ left there", j.name, si + 1, left);
+            continue;
+        }
+        if (plan_push(g, st, j.depth, x, z, yaw, ahead)) {
+            snprintf(d.status, sizeof d.status, "pass %d of %d: %.0f m³ to cut there", si + 1, ns, left);
+            return;
+        }
+        g.nleg = 0;
+    }
+    float missing;
+    if (plan_fill(g, ns, x, z, yaw, ahead, &missing)) {
+        if (g.flast == 0 || missing < g.flast * 0.97f) g.fflat = 0, g.flast = missing;
+        if (++g.fflat <= 6) {   // six fills and no less missing than at best: given up on
+            snprintf(d.status, sizeof d.status, "filling from a pile: %.0f m³ to go", missing);
+            return;
+        }
+        g.nleg = 0;
+    }
+    if (missing > 0.5f) snprintf(d.status, sizeof d.status, "cut done; %.0f m³ still too low: no spoil left that it can bring", missing);
+    else snprintf(d.status, sizeof d.status, "done: on grade%s", g.skip ? " (some strips given up)" : "");
+    g.done = 1, g.wait = 600;
+}
+
+// One tick of a grade job's dozer: first which way its tracks drive and turn it, then its legs: on the spot round
+// to each, along it steering at a point 3 m on (pure pursuit), the blade's edge servoed on the heights wanted (as the
+// game's own grade hold does: lift = gain * (wanted - edge)). Stalls pushing: the blade 5 cm up each time.
+static void grade(Drive &d, uint8_t *in) {
+    const Job &j = jobs[d.job];
+    Grade &g = d.gr;
+    float dt = (float)g_dt, e[3], lift = 0, steer = 0, fwd = 0;
+    Pose p = pose(d.m);
+    float x = (float)p.x, z = (float)p.z, yaw = ml_yaw(d.m);
+    float v = ((x - g.px) * sinf(yaw) + (z - g.pz) * cosf(yaw)) / dt;   // m/s ahead
+    g.px = x, g.pz = z;
+    int edge = blade_edge(d.m, e);
+    float gy = edge ? ground(e[0], e[2], e[1]) : 0, want = gy + 0.4f;   // the blade: raised, unless on a push
+    if (d.phase != GRADING || j.paused) {
+    } else if (!edge) {
+        snprintf(d.status, sizeof d.status, "its blade is not found in this game build");
+    } else if (g.step == G_CAL) {
+        int t = g.t++;
+        if (t == 0) g.x0 = x, g.z0 = z, g.yaw0 = yaw, g.tsg = g.fsg = 1;
+        if (t < 60) fwd = 0.5f;
+        else if (t == 60) {
+            float m = (x - g.x0) * sinf(yaw) + (z - g.z0) * cosf(yaw);
+            if (m < -0.05f) g.fsg = -1;
+            g.yaw0 = yaw;
+        } else if (t < 120) steer = 0.6f;
+        else {
+            float r = wrap(yaw - g.yaw0);
+            if (r > 0.01f) g.tsg = -1;
+            g.step = G_RUN, g.need = 1;
+            ml_log("autopilot: %s: dozer %d: tracks %s, steer %s, blade %.1f m ahead", j.name, d.idx, g.fsg > 0 ? "ahead" : "reversed",
+                   g.tsg > 0 ? "as a hauler's" : "the other way", dxz(e[0], e[2], x, z));
+        }
+        snprintf(d.status, sizeof d.status, "trying its tracks");
+    } else if (g.leg >= g.nleg) {
+        if (!g.need && g.wait-- <= 0) g.need = 1;   // planned in work()
+    } else {
+        GLeg &L = g.legs[g.leg];
+        float rx = L.blade ? e[0] : x, rz = L.blade ? e[2] : z;   // pushing, the blade's edge keeps to the line
+        for (int q = g.i + 1; q < L.n && q <= g.i + 12; q++)
+            if (dxz(rx, rz, L.x[q], L.z[q]) < dxz(rx, rz, L.x[g.i], L.z[g.i])) g.i = q;
+        int a = L.n > 1 ? L.n - 2 : 0, b = L.n - 1;
+        float tx = L.x[b] - L.x[a], tz = L.z[b] - L.z[a], tl = fmaxf(hypotf(tx, tz), 1e-3f);
+        if (g.i >= L.n - 2 && ((rx - L.x[b]) * tx + (rz - L.z[b]) * tz) / tl > -0.3f) {   // past its end
+            g.leg++, g.i = 0, g.pivot = 1, g.stall = g.stuck = 0;
+        } else {
+            int k = g.i + 3;
+            float ax = k < L.n ? L.x[k] : L.x[b] + tx / tl * (k - b), az = k < L.n ? L.z[k] : L.z[b] + tz / tl * (k - b);
+            float err = wrap(atan2f(ax - x, az - z) - (L.rev ? yaw + (float)M_PI : yaw));
+            if (g.pivot && fabsf(err) < 0.08f) g.pivot = 0;
+            if (!g.pivot && fabsf(err) > 0.6f) g.pivot = 1;
+            float c = g.pivot ? copysignf(clampf(fabsf(err) * 1.5f, 0.3f, 0.7f), err) : clampf(2.5f * err, -0.5f, 0.5f);
+            steer = -g.tsg * c;   // steer > 0 turns the yaw down when tsg is 1
+            if (!g.pivot) {
+                float sp = (L.blade ? 0.45f : 0.8f) * (L.n - 1 - g.i < 4 ? 0.6f : 1);
+                fwd = L.rev ? -sp : sp;
+            }
+            if (L.blade) {
+                float bt = L.bt[g.i];
+                want = g.pivot ? gy + 0.05f : isfinite(bt) ? bt + g.boff : gy + 0.02f;
+            }
+            if (L.blade && !g.pivot && v < 0.15f) g.stall += dt;
+            else g.stall = fmaxf(0, g.stall - dt);
+            if (g.stall > 1.5f) {
+                g.boff += 0.05f, g.stall = 0;
+                ml_log("autopilot: %s: the dozer stalls: its blade %.2f m over the plan", j.name, g.boff);
+            }
+            if (!L.blade && !g.pivot && fabsf(v) < 0.1f) g.stuck += dt;
+            else g.stuck = 0;
+            if (g.stuck > 6) {   // no headway getting somewhere: on with the next leg from here
+                ml_log("autopilot: %s: the dozer gets no further at %.1f %.1f", j.name, x, z);
+                g.leg++, g.i = 0, g.pivot = 1, g.stuck = 0;
+            }
+        }
+    }
+    if (edge) lift = clampf(4 * (want - e[1]), -1, 1);
+    float tl = clampf(g.fsg * fwd - steer, -1, 1), tr = clampf(g.fsg * fwd + steer, -1, 1), zero = 0;
+    memcpy(in + IN_TRACK_L, &tl, 4), memcpy(in + IN_TRACK_R, &tr, 4), memcpy(in + IN_LIFT, &lift, 4);
+    memcpy(in + IN_THROTTLE, &zero, 4), memcpy(in + IN_STEER, &zero, 4), memcpy(in + IN_TILT, &zero, 4);
+    memcpy(in + IN_SLEW, &zero, 4), memcpy(in + IN_REACH, &zero, 4);   // the blade's angle and pitch: left
+    memcpy(in + IN_BRAKE, &zero, 4), memcpy(in + IN_HANDBRAKE, &zero, 4);
+}
+
 static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
     void **v = *(void ***)m;
     StepFn orig = 0;
@@ -1274,12 +1765,16 @@ static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
         if (drives[i].m == (uintptr_t)m && (uintptr_t)m != g_cur) {
             uint8_t in[IN_SIZE];
             memcpy(in, input, IN_SIZE);
-            if (jobs[drives[i].job].type == LOAD) dig(drives[i], in);
+            int type = jobs[drives[i].job].type;
+            if (type == LOAD) dig(drives[i], in);
+            else if (type == GRADE) grade(drives[i], in);
             else drive(drives[i], in);
-            uint8_t *mode = (uint8_t *)m + MODE, was = *mode;
+            uint8_t *mode = (uint8_t *)m + MODE, was = *mode, *hold = (uint8_t *)m + GRADE_HOLD, held = *hold;
             *mode = 2;   // steering taken (docs: a hauler's steering)
+            if (type == GRADE) *hold = 0;   // the game's own grade hold (on at mode 2) would fight for the blade
             uint64_t r = orig(m, ctx, in, dt);
             if (*mode == 2) *mode = was;
+            if (type == GRADE) *hold = held;
             return r;
         }
     return orig(m, ctx, input, dt);
@@ -1323,9 +1818,25 @@ static void work(Drive &d) {
             ml_log("autopilot: %s: %s %d found", j.name, d.kind, d.idx);
             if (d.phase != SPAWN) d.replan = 1;
             memset(&d.dg, 0, sizeof d.dg);   // its levers tried again
+            memset(&d.gr, 0, sizeof d.gr);
         }
     } else d.idx = at;
     if (!d.m) { snprintf(d.status, sizeof d.status, "%s not found", d.kind[0] ? d.kind : "machine"); return; }
+    if (j.type == GRADE) {   // a dozer: its next push planned here, driven in grade()
+        const GArea &ga = g_ga[j.garea & 7];
+        const char *no = mtype(d.m) != M_DOZER ? "not a dozer" : ga.n < (ga.road ? 2 : 3)
+                       ? (ga.road ? "place 2 or more grade sticks of its colour" : "place 3 or more grade sticks of its colour")
+                       : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
+        if (no) {
+            snprintf(d.status, sizeof d.status, "%s", no);
+            if (j.paused == STOPPED) d.gr.nleg = 0, d.gr.need = d.gr.step == G_RUN;   // started again: planned afresh
+            d.phase = SPAWN;
+        } else {
+            d.phase = GRADING;
+            if (d.gr.step == G_RUN && d.gr.need) grade_plan(d, j);
+        }
+        return;
+    }
     if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
         int t = mtype(d.m);
         const char *no = t == M_LOADER ? "a wheel loader cannot load yet: take an excavator" : t != M_EXCAVATOR ? "not an excavator"
@@ -1425,7 +1936,7 @@ static void step(uintptr_t site) {
         int k = 0;
         for (size_t i = 0; b && i < n && k < (int)sizeof line - 40; i++)
             if (b[i]) {
-                static const char *T[] = {"", " (hauler)", " (excavator)", " (wheel loader)"};
+                static const char *T[] = {"", " (hauler)", " (excavator)", " (wheel loader)", " (dozer)"};
                 k += snprintf(line + k, sizeof line - k, " %zu %s%s", i, kind_of(b[i]), T[mtype(b[i])]);
             }
         if (k) ml_log("autopilot: machines:%s", line), snprintf(logged, sizeof logged, "%s", g_site_name);
@@ -1436,6 +1947,7 @@ static void step(uintptr_t site) {
     uintptr_t *b = ml_machines(site, &n);
     for (size_t i = 0; i < n; i++) if (b[i]) hook_vtable(*(void ***)b[i], b[i]);
     g_cur = ml_controlled(site);
+    read_grade(site);
     for (int i = 0; g_named && i < nd; i++) work(drives[i]);
     // for the frame
     g_nmach = 0;
@@ -1486,7 +1998,8 @@ static void load_settings(void) {
               "curve_speed = 1.0    # how fast it takes bends: 0.5 careful, 1.5 brave\n"
               "steer_gain = 6       # how hard it steers onto the line: lower if it weaves, higher if it runs wide\n"
               "turn_radius = 6.5    # m: the turns planned to turn round; higher if it cannot follow them\n"
-              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n", f);
+              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n"
+              "blade_m3 = 3         # m3 a dozer's blade pushes before it carries it off to a pile\n", f);
         fclose(f);
         return;
     }
@@ -1497,6 +2010,7 @@ static void load_settings(void) {
             if (!strcmp(key, "steer_gain")) s_steer = clampf(val, 1, 20);
             if (!strcmp(key, "turn_radius")) s_turn_r = clampf(val, 3, 30);
             if (!strcmp(key, "slew_sign")) s_slew_sign = val < 0 ? -1.0f : 1.0f;
+            if (!strcmp(key, "blade_m3")) s_blade_m3 = clampf(val, 0.5f, 20);
         }
     if (f) fclose(f);
 }
@@ -1885,6 +2399,25 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
             dl->AddText(ImVec2(b.x + w + 3, b.y - 14), col(j.col, 1), t);
         }
     }
+    for (int i = 0; g_on && i < nj; i++) {   // a grade job: its road's edges or its plane's rim, at the height wanted
+        static Surf s;
+        if (jobs[i].type != GRADE || !surf(g_ga[jobs[i].garea & 7], jobs[i].lanes, s)) continue;
+        ImU32 c = col(jobs[i].col, 0.9f);
+        for (int k = 0; s.road && k + 1 < s.n; k++) {
+            float dx = s.x[k + 1] - s.x[k], dz = s.z[k + 1] - s.z[k], l = hypotf(dx, dz);
+            for (int side = -1; l > 1e-3f && side <= 1; side += 2) {
+                float ox = dz / l * s.hw * side, oz = -dx / l * s.hw * side;
+                if (screen(s.x[k] + ox, s.y[k] + 0.1f, s.z[k] + oz, a) && screen(s.x[k + 1] + ox, s.y[k + 1] + 0.1f, s.z[k + 1] + oz, b))
+                    dl->AddLine(a, b, c, 3);
+            }
+        }
+        for (int k = 0; !s.road && k < s.nh; k++) {
+            int q = (k + 1) % s.nh;
+            if (screen(s.hx[k], s.a + s.b * s.hx[k] + s.c * s.hz[k] + 0.1f, s.hz[k], a) &&
+                screen(s.hx[q], s.a + s.b * s.hx[q] + s.c * s.hz[q] + 0.1f, s.hz[q], b))
+                dl->AddLine(a, b, c, 3);
+        }
+    }
     if (!g_on) return;
     if (hk == 4 && !g_place) {
         const float *q = jobs[hi / MAX_AREA].area[hi % MAX_AREA];
@@ -2043,6 +2576,11 @@ static void lists(void) {
         int k = add_job(LOAD);
         if (k >= 0) g_job = k, g_view = 2, g_place = 0, save();
     }
+    ImGui::SameLine();
+    if (ImGui::Button(tr("+ Grade", "+ Planieren"))) {
+        int k = add_job(GRADE);
+        if (k >= 0) g_job = k, g_view = 2, g_place = 0, save();
+    }
     ImGui::Separator();
     bool show = g_show;
     if (ImGui::Checkbox(tr("Sticks shown with the tool put away", "Pflöcke auch ohne Werkzeug zeigen"), &show)) g_show = show;
@@ -2130,6 +2668,7 @@ static void net_view(void) {
 static void haul_load(Job &j);
 static void machines(Job &j);
 static void load_view(Job &j);
+static void grade_view(Job &j);
 
 static void job_view(void) {
     Job &j = jobs[g_job];
@@ -2155,6 +2694,7 @@ static void job_view(void) {
         return;
     }
     if (j.type == LOAD) load_view(j);
+    if (j.type == GRADE) grade_view(j);
     for (int s = 0; s < 2 && j.type == HAUL; s++) {
         Stick &st = j.st[s];
         ImGui::PushID(s);
@@ -2209,8 +2749,8 @@ static void haul_load(Job &j) {
     // ponytail: tonnes only; the game's bed has no capacity figure (its load lies at repose over the bed's shape)
 }
 
-// The machines a job may take: a haul job haulers (machines with a bed), a load job excavators and wheel loaders; those
-// it has are shown whatever they are.
+// The machines a job may take: a haul job haulers (machines with a bed), a load job excavators and wheel loaders, a
+// grade job dozers; those it has are shown whatever they are.
 static void machines(Job &j) {
     ImGui::SeparatorText(tr("Machines", "Maschinen"));
     // three columns, else a big site's list runs off the screen; the machine you sit in marked
@@ -2221,7 +2761,7 @@ static void machines(Job &j) {
             int mine = -1, other = -1;
             for (int k = 0; k < nd; k++)
                 if (drives[k].m == mc.m) (drives[k].job == g_job ? mine : other) = k;
-            bool fits = j.type == HAUL ? mc.type == M_HAULER : mc.type == M_EXCAVATOR || mc.type == M_LOADER;
+            bool fits = j.type == HAUL ? mc.type == M_HAULER : j.type == GRADE ? mc.type == M_DOZER : mc.type == M_EXCAVATOR || mc.type == M_LOADER;
             if (!fits && mine < 0) continue;
             bool me = mc.m == g_cur;
             char label[96];
@@ -2237,6 +2777,7 @@ static void machines(Job &j) {
                 else if (other >= 0) {
                     drives[other].job = g_job, drives[other].phase = SPAWN, drives[other].np = 0;
                     memset(&drives[other].dg, 0, sizeof drives[other].dg);
+                    memset(&drives[other].gr, 0, sizeof drives[other].gr);
                 }
                 else if (nd < MAX_DRIVES) {
                     memset(&drives[nd], 0, sizeof drives[nd]);
@@ -2305,6 +2846,56 @@ static void load_view(Job &j) {
                                  "Der Bagger gr\xc3\xa4" "bt von seinem Standplatz aus: neben der Fl\xc3\xa4" "che\n"
                                  "abstellen, der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m\n"
                                  "entfernt. Radlader: noch nicht."));
+}
+
+// A grade job's own settings: which colour of the game's grade sticks it follows (only those placed), how deep a
+// pass cuts, a road's lanes.
+static void grade_view(Job &j) {
+    ImGui::SeparatorText(tr("Grade sticks", "Planierpflöcke"));
+    char lab[96];
+    auto name = [&](int a) {
+        snprintf(lab, sizeof lab, "%s %d: %s, %d %s", tr("Colour", "Farbe"), a + 1, g_ga[a].road ? tr("road", "Straße") : tr("plane", "Planum"),
+                 g_ga[a].n, tr("sticks", "Pflöcke"));
+        return lab;
+    };
+    const GArea &cur = g_ga[j.garea & 7];
+    bool any = false;
+    for (int a = 0; a < 8; a++) any |= g_ga[a].n > 0;
+    ImGui::ColorButton("##gc", ImVec4(cur.col[0], cur.col[1], cur.col[2], 1), ImGuiColorEditFlags_NoTooltip);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(260);
+    if (ImGui::BeginCombo("##garea", name(j.garea & 7))) {
+        for (int a = 0; a < 8; a++) {
+            if (!g_ga[a].n) continue;   // only the colours with sticks placed
+            ImGui::PushID(a);
+            ImGui::ColorButton("##c", ImVec4(g_ga[a].col[0], g_ga[a].col[1], g_ga[a].col[2], 1), ImGuiColorEditFlags_NoTooltip);
+            ImGui::SameLine();
+            if (ImGui::Selectable(name(a), a == j.garea)) j.garea = a, save();
+            ImGui::PopID();
+        }
+        ImGui::EndCombo();
+    }
+    if (!any) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("No grade sticks yet: place the game's own (belt slot 5).",
+                                                                      "Noch keine Planierpflöcke: die des Spiels setzen (Gürtel, Platz 5)."));
+    float cm = j.depth * 100;
+    ImGui::SetNextItemWidth(200);
+    if (ImGui::SliderFloat("##cm", &cm, 2, 50, tr("%.0f cm a pass", "%.0f cm je Durchgang"))) j.depth = cm / 100;
+    if (ImGui::IsItemDeactivatedAfterEdit()) save();
+    if (cur.road) {
+        ImGui::SetNextItemWidth(200);
+        ImGui::SliderInt("##lanes", &j.lanes, 1, 8, tr("%d lanes", "%d Spuren"));
+        if (ImGui::IsItemDeactivatedAfterEdit()) save();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%.1f m", j.lanes * LANE_W);
+    }
+    ImGui::TextDisabled("%s", tr("Road: through its sticks in the order placed, level\n"
+                                 "across. Plane: the best plane through its sticks,\n"
+                                 "inside them. Spoil goes to low spots, else to piles\n"
+                                 "beside it; the piles fill what is left low.",
+                                 "Stra\xc3\x9f" "e: durch ihre Pfl\xc3\xb6" "cke in Setzreihenfolge, quer\n"
+                                 "waagrecht. Planum: die beste Ebene durch ihre Pfl\xc3\xb6" "cke,\n"
+                                 "innerhalb davon. Aushub geht in Senken, sonst auf\n"
+                                 "Haufen daneben; die f\xc3\xbc" "llen, was zu tief bleibt."));
 }
 
 static void window(void) {
@@ -2845,6 +3436,196 @@ int main() {
         assert((seen & (1 << D_SWING)) && (seen & (1 << D_DUMP)) && e.dg.step == D_PICK);
         nd = 0;
     }
+
+    // ---- a grade job: the game's sticks read, the target and the passes from them, a dozer pushing a heightfield ----
+    {   // the sticks as the game keeps them: out of order in the vector, read in the order placed (id)
+        static GStick gs[3] = {{60, 80, 0.4f, 0, 20, 3}, {60, 20, 0, 0, 0, 1}, {60, 50, 0, 0, 0, 2}};
+        memset(s_site + SITE_GRADE, 0, 0x100);
+        uint8_t *a2 = s_site + SITE_GRADE + 0x20 * 2;
+        a2[0] = 1;
+        *(GStick **)(a2 + 8) = gs, *(GStick **)(a2 + 16) = gs + 3;
+        read_grade((uintptr_t)s_site);
+        assert(g_ga[2].road && g_ga[2].n == 3 && g_ga[2].z[0] == 20 && g_ga[2].z[2] == 80 && g_ga[2].y[2] == 0.4f && !g_ga[0].n);
+    }
+    static Surf sf;
+    assert(surf(g_ga[2], 2, sf) && sf.hw == LANE_W);
+    assert(fabsf(surf_y(sf, 62, 65) - 0.2f) < 1e-4f && isnan(surf_y(sf, 64, 65)) && isnan(surf_y(sf, 60, 19)) && surf_y(sf, 60, 35) == 0);
+    assert(strips(sf, g_strip) == 2 && g_strip[0].n == 61 && fabsf(fabsf(g_strip[0].x[0] - 60) - LANE_W / 2) < 1e-4f);
+    assert(surf(g_ga[2], 3, sf) && strips(sf, g_strip) == 3);
+    GArea pad;
+    memset(&pad, 0, sizeof pad);
+    static const float PD[5][2] = {{20, 20}, {36, 20}, {28, 26}, {36, 32}, {20, 32}};   // one inside the hull
+    for (auto &q : PD) pad.x[pad.n] = q[0], pad.z[pad.n] = q[1], pad.y[pad.n++] = 0.5f + 0.02f * (q[0] - 20);
+    assert(surf(pad, 2, sf) && sf.nh == 4 && fabsf(sf.b - 0.02f) < 1e-4f && fabsf(sf.c) < 1e-4f);
+    assert(fabsf(surf_y(sf, 30, 25) - 0.7f) < 1e-4f && isnan(surf_y(sf, 19, 25)) && isnan(surf_y(sf, 30, 33)));
+    assert(strips(sf, g_strip) == 4 && g_strip[0].n >= 16);
+    pad.y[2] = 5;   // a stick off the plane: the best fit, not through it
+    assert(surf(pad, 2, sf) && surf_y(sf, 28, 26) < 5);
+    pad.y[2] = 0.5f + 0.02f * 8;
+
+    // the dozer: tracks 2 m/s at full, 0.8 rad/s turning (steer > 0 turns the yaw down at tsg 1), its blade's edge
+    // 3.5 m ahead, 4 m wide, lifting 0.4 m/s; what the edge passes under higher than it is cut and carried, carried
+    // fills what it passes over lower; raised with spoil on it, the spoil falls ahead
+    nd = 0;
+    static float hf[240][240];
+    s_hill = [](float x, float z) {
+        int i = (int)(x / 0.5f), k = (int)(z / 0.5f);
+        return i >= 0 && k >= 0 && i < 240 && k < 240 ? hf[i][k] : 0.0f;
+    };
+    static struct { float bh, carried, fsg, tsg; } D;
+    auto sim_dozer = [&](const uint8_t *in) {
+        float tl, tr, lift, dt = 1.0f / 60;
+        memcpy(&tl, in + IN_TRACK_L, 4), memcpy(&tr, in + IN_TRACK_R, 4), memcpy(&lift, in + IN_LIFT, 4);
+        float v = D.fsg * (tl + tr) / 2 * 2.0f, w = -D.tsg * (tr - tl) / 2 * 0.8f;
+        S.yaw = wrap((float)S.yaw + w * dt), S.x += v * sin(S.yaw) * dt, S.z += v * cos(S.yaw) * dt;
+        float sy = sinf((float)S.yaw), cy = cosf((float)S.yaw), ex = (float)S.x + 3.5f * sy, ez = (float)S.z + 3.5f * cy;
+        float gy = s_hill(ex, ez);
+        D.bh = clampf(D.bh + clampf(lift, -1, 1) * 0.4f * dt, gy - 0.8f, gy + 1.5f);
+        s_edge[0] = ex, s_edge[1] = D.bh, s_edge[2] = ez;
+        for (float o = -2; o <= 2; o += 0.5f) {
+            int i = (int)((ex + cy * o) / 0.5f), k = (int)((ez - sy * o) / 0.5f);
+            if (i < 0 || k < 0 || i >= 240 || k >= 240) continue;
+            float &h = hf[i][k];
+            if (h > D.bh) D.carried += (h - D.bh) * 0.25f, h = D.bh;
+            else if (D.carried > 0) {
+                float a = fminf((D.bh - h) * 0.25f, D.carried);
+                h += a / 0.25f, D.carried -= a;
+            }
+        }
+        if (D.carried > 0 && D.bh > gy + 0.3f) {   // raised: it falls ahead, 4 m by 2
+            for (float o = -2; o < 2; o += 0.5f)
+                for (float f = 0.5f; f < 2.5f; f += 0.5f) {
+                    int i = (int)((ex + cy * o + sy * f) / 0.5f), k = (int)((ez - sy * o + cy * f) / 0.5f);
+                    if (i >= 0 && k >= 0 && i < 240 && k < 240) hf[i][k] += D.carried / 8;
+                }
+            D.carried = 0;
+        }
+    };
+    static uint8_t doz[0x2000];
+    auto grade_run = [&](int job, float hours) {
+        static Drive g;
+        memset(&g, 0, sizeof g);
+        g.m = (uintptr_t)doz, g.job = job, g.phase = GRADING;
+        D.bh = s_hill((float)S.x + 3.5f * sinf((float)S.yaw), (float)S.z + 3.5f * cosf((float)S.yaw)) + 0.4f, D.carried = 0;
+        int t = 0, pushes = 0;
+        for (; t < hours * 216000 && !g.gr.done; t++) {
+            uint8_t in[IN_SIZE] = {0};
+            grade(g, in);
+            sim_dozer(in);
+            if (g.gr.step == G_RUN && g.gr.need) {
+                grade_plan(g, jobs[job]), pushes++;
+                if (getenv("AP_TRACE")) {
+                    printf("  t %6.0f s at %.1f %.1f yaw %.2f: %s\n", t / 60.0, S.x, S.z, S.yaw, g.status);
+                    for (int q = 0; q < g.gr.nleg; q++) {
+                        const GLeg &L = g.gr.legs[q];
+                        printf("    leg %d%s%s: %d pts %.1f,%.1f -> %.1f,%.1f bt", q, L.rev ? " R" : "", L.blade ? " B" : "", L.n, L.x[0], L.z[0],
+                               L.x[L.n - 1], L.z[L.n - 1]);
+                        for (int k = 0; k < L.n && L.blade && k < 30; k++) printf(" %.2f", L.bt[k]);
+                        printf("\n");
+                    }
+                }
+            }
+        }
+        printf("dozer: %s after %.0f min, %d pushes, %d piles; tracks %s, steer %s\n", g.status, t / 3600.0, pushes, g.gr.npile,
+               g.gr.fsg > 0 ? "ahead" : "reversed", g.gr.tsg > 0 ? "as a hauler's" : "the other way");
+        return g.gr;
+    };
+    // how far from the target each strip's stations are now, at worst above (and below), and the m³ of fill missing
+    auto worst = [&](const GArea &ga, int lanes, float *above, float *below) {
+        static Surf s2;
+        surf(ga, lanes, s2);
+        int n = strips(s2, g_strip);
+        float missing = 0;
+        *above = *below = 0;
+        for (int si = 0; si < n; si++) {
+            sample(g_strip[si]);
+            for (int k = 0; k < g_strip[si].n; k++) {
+                missing += fill_at(k, g_strip[si].t[k]);
+                *above = fmaxf(*above, hi_at(k) - g_strip[si].t[k]), *below = fmaxf(*below, g_strip[si].t[k] - lo_at(k));
+                if (getenv("AP_TRACE") && fmaxf(hi_at(k) - g_strip[si].t[k], g_strip[si].t[k] - lo_at(k)) > 0.09f)
+                    printf("  off: strip %d at %.1f %.1f: %.2f %.2f %.2f, target %.2f\n", si, g_strip[si].x[k], g_strip[si].z[k],
+                           g_gs[k][0], g_gs[k][1], g_gs[k][2], g_strip[si].t[k]);
+            }
+        }
+        return missing;
+    };
+    nj = 3;
+    Job &GJ = jobs[2];
+    memset(&GJ, 0, sizeof GJ);
+    snprintf(GJ.name, sizeof GJ.name, "Grade 3");
+    GJ.type = GRADE, GJ.garea = 2, GJ.lanes = 2, GJ.depth = 0.1f, GJ.paused = RUNNING;
+    {   // a road over a hump a metre high and up a rise of 0.4 m: cut 10 cm a pass, spoil carried up the rise, the
+        // rest beside the road; no cut below the target
+        for (int i = 0; i < 240; i++)
+            for (int k = 0; k < 240; k++) hf[i][k] = i * 0.5f >= 54 && i * 0.5f < 66 && k * 0.5f >= 30 && k * 0.5f < 42 ? 1.0f : 0.0f;
+        static float orig[240][240];
+        memcpy(orig, hf, sizeof hf);
+        float a0, b0, fill0 = worst(g_ga[2], 2, &a0, &b0);
+        S = {60, 10, 0, 0, 0};
+        D.fsg = D.tsg = 1;
+        {   // the first push: never deeper than a pass, never below the target
+            static Drive g;
+            memset(&g, 0, sizeof g);
+            g.m = (uintptr_t)doz, g.job = 2, g.phase = GRADING, g.gr.step = G_RUN, g.gr.need = 1;
+            s_edge[0] = 60, s_edge[2] = 13.5f;
+            grade_plan(g, GJ);
+            assert(g.gr.nleg >= 2 && g.gr.legs[1].blade && g.gr.legs[1].n > 10);
+            const GLeg &L = g.gr.legs[1];
+            float deepest = 0;
+            static Surf rs;
+            surf(g_ga[2], 2, rs);
+            for (int q = 0; q < L.n; q++)
+                if (isfinite(L.bt[q])) {   // where it cuts, not below the target
+                    float t = surf_y(rs, L.x[q], L.z[q]), gq = s_hill(L.x[q], L.z[q]);
+                    assert(L.bt[q] >= gq - 1e-4f || isnan(t) || L.bt[q] >= t - 1e-4f);
+                    deepest = fmaxf(deepest, gq - L.bt[q]);
+                }
+            assert(deepest <= GJ.depth + 1e-4f);
+        }
+        Grade r = grade_run(2, 4);
+        float above, below;
+        if (getenv("AP_TRACE")) {
+            double sum = 0, sum0 = 0;
+            for (int i = 0; i < 240; i++) for (int k = 0; k < 240; k++) sum += hf[i][k] * 0.25, sum0 += orig[i][k] * 0.25;
+            printf("  soil %.1f m³, was %.1f, on the blade %.1f\n", sum, sum0, D.carried);
+            for (int p = 0; p < r.npile; p++) printf("  pile %.1f %.1f base %.2f: %.1f m³\n", r.pile[p].x, r.pile[p].z, r.pile[p].base, pile_vol(r.pile[p]));
+        }
+        float fill1 = worst(g_ga[2], 2, &above, &below);
+        printf("road: at worst %.2f m above the target; fill missing %.1f of %.1f m³\n", above, fill1, fill0);
+        // ponytail: the fill is good to a few m³ at the road's ends and edges, where the blade runs off it
+        assert(r.done && above < GRADE_TOL + 0.04f && fill1 < 0.2f * fill0);
+        static Surf rs;
+        surf(g_ga[2], 2, rs);
+        float gouge = 0;
+        for (int i = 0; i < 240; i++)
+            for (int k = 0; k < 240; k++) {
+                float t = surf_y(rs, i * 0.5f + 0.25f, k * 0.5f + 0.25f);
+                if (isfinite(t) && orig[i][k] >= t) gouge = fmaxf(gouge, t - hf[i][k]);
+            }
+        printf("road: cut at most %.2f m below the target\n", gouge);
+        assert(gouge < 0.12f);
+        for (int p = 0; p < r.npile; p++) assert(isnan(surf_y(rs, r.pile[p].x, r.pile[p].z)));   // piles off the road
+    }
+    {   // a pad, sloping 2 %, on ground 0.8 m high: cut down to it, the spoil off its ends; the tracks wired the other way
+        memcpy(g_ga[3].x, pad.x, sizeof pad.x), memcpy(g_ga[3].z, pad.z, sizeof pad.z), memcpy(g_ga[3].y, pad.y, sizeof pad.y);
+        g_ga[3].n = pad.n, g_ga[3].road = 0, GJ.garea = 3, GJ.depth = 0.15f;
+        for (int i = 0; i < 240; i++)
+            for (int k = 0; k < 240; k++) hf[i][k] = 0.8f;
+        S = {28, 10, 0, 0, 0};
+        D.fsg = D.tsg = -1;
+        Grade r = grade_run(2, 4);
+        float above, below;
+        worst(g_ga[3], 2, &above, &below);
+        printf("pad: at worst %.2f m above, %.2f m below the target\n", above, below);
+        assert(r.done && r.fsg < 0 && r.tsg < 0 && above < GRADE_TOL + 0.04f && below < GRADE_TOL + 0.04f && r.npile > 0);
+    }
+    snprintf(g_site_name, sizeof g_site_name, "apcheck");   // saved and read again
+    save();
+    ::load();
+    assert(nj == 3 && jobs[2].type == GRADE && jobs[2].garea == 3 && jobs[2].lanes == 2 && fabsf(jobs[2].depth - 0.15f) < 1e-3f &&
+           jobs[1].type == LOAD);
+    remove(fp);
+    s_hill = 0;
     puts("autopilot self-check ok");
 }
 #endif

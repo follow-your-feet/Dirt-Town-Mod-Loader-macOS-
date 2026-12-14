@@ -231,6 +231,26 @@ fleet's rebuild use. It takes the height from `0x10088e278(Site *, float x, floa
 (`ml_ground`), and calls `0x100a34088(site, machine, double pos[4], yaw, 0)`, which hands it to the machine's
 class. `ml_place` does it; whether its yaw is `ml_yaw`'s the autopilot's log says ("yaw .. asked, .. got").
 
+## Grade sticks and the dozer
+
+Build D2C66119, found statically (the debug dump `0x100b4d9e4` prints most of it); `examples/autopilot` uses it.
+
+The game's grade sticks (belt slot 5) are in the site: 8 areas (colours) at `site + 0x14c8 + 0x20 * area`, each
+`{u8 road (1) or pad (0), u32 next id, std::vector<Stick>}`. A stick is 0x18 bytes, `float x, z, mark, foot; int32
+steps; u32 id`: planted with `mark = foot` = the ground there, `mark = foot + steps * site[+0x18f4]` (0.02 m,
+`sticks.toml` step) as its height is set; ids count up as planted (at most 256 sticks, checked by `0x1003a73cc`).
+The area's colour is `float r, g, b` at `site + 0x124c + 12 * area`. How the game joins its sticks into a surface
+(between them, a road's width) was not found: the stick tool's readout ("cut / fill / on grade") compares one stick's
+mark with the ground under it.
+
+Dozers are listed at `site + 0x10c90` (as haulers at `+0x10ca8`). Their step (`0x1001d8f70`) takes the tracks
+(`+0x30`, `+0x34`), lift `+0x8`, curl `+0xc` (the blade's tilt), angle and pitch (`+0x18`, `+0x1c`) from the record;
+the joints are floats in rad at `machine + 0x1490` (lift, pitch, angle, tilt). `0x1001d8520(dozer)` returns the
+blade's lowest point, `double x, y, z, w` in the world, through x8. The game's own grade hold (key "/") is per
+machine at `+0x5b4`: `u8` on, `float y`, `float gx, gz` (a plane's slope), `u32 area`, `float offset`; engaged while
+`+0xca4` is 2 too. Holding, the dozer's lift is `gain * (y + offset - edge y)` clamped to ±1 (`0x1001d9608`):
+lift > 0 raises the blade.
+
 ## The camera
 
 The main loop keeps the site in its own stack frame, and its view 0xed80 bytes below it: `double x, y, z, pad;
