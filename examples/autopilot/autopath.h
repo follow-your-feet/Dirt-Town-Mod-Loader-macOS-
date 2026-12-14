@@ -16,10 +16,11 @@
 #define AR_N 512             // cells a side at most: 1 km at 2 m, coarser beyond
 #define AR_NET 8192          // network points: sticks and points every AR_SAMPLE m along the stretches
 #define AR_SAMPLE 6.0f
-#define AR_MARGIN 60.0f      // m around the start and the goal the way may swing out
-#define AR_MAX_GRADE 0.35f   // rise over run: steeper is no way
-#define AR_ROAD_GRADE 0.08f  // a road's steepest; steeper costs more
-#define AR_MAX_ROUGH 0.3f    // m a bump stands over the ground 1 m each side of it: a heap, a ditch
+#define AR_MARGIN 60.0f      // m around the start and the goal the way may swing out, and half their distance
+#define AR_MAX_GRADE 0.45f   // rise over run, across a cell or from one to the next: steeper is no way (a cliff)
+#define AR_ROAD_GRADE 0.08f  // a road's steepest; steeper costs more, past 0.25 much more
+#define AR_MAX_ROUGH 1.0f    // m a bump stands over the ground 1 m each side of it: a step, a heap's edge
+                             // ponytail: soft costs below these; the first in-game tries blocked a pit's ruts at 0.3
 #define AR_FREE_R 10.0f      // m around the start and the goal: no slope or heap stops it (the heap tipped there)
 #define JOIN_R 5.0f          // m from a network point the ground's way gets on or off it
 #define JOIN_COST 10.0f      // m: what getting on or off a network is worth
@@ -133,6 +134,8 @@ static float soil_speed(float x, float z) {
 // ---- the search ----
 struct ArNe { int to; unsigned char g; float len; };   // a network edge: g as a Link's, for this direction
 static float ar_cost[AR_N * AR_N];                     // per metre in a cell: NAN not yet worked out, INFINITY no way
+static float ar_y[AR_N * AR_N];                        // its middle's height
+static unsigned char ar_why[AR_N * AR_N];              // why no way: 1 off the map, 2 too steep, 3 too rough
 static int ar_near[AR_N * AR_N];                       // a network point within JOIN_R it gets on at, -1 none
 static float ar_g[AR_N * AR_N + AR_NET];
 static int ar_from[AR_N * AR_N + AR_NET];
@@ -151,6 +154,8 @@ static int cell_of(float x, float z) {
     return cx < 0 || cz < 0 || cx >= ar_w || cz >= ar_h ? -1 : cx + cz * ar_w;
 }
 
+static bool free_at(float x, float z) { return dxz(x, z, ar_sx, ar_sz) < AR_FREE_R || dxz(x, z, ar_tx, ar_tz) < AR_FREE_R; }
+
 // A metre's cost in cell c: the ground's top, its slope across the cell, a bump in it.
 static float cell_cost(int c) {
     if (c < 0) return INFINITY;
@@ -158,12 +163,15 @@ static float cell_cost(int c) {
     float x = vx(c), z = vz(c), q = fmaxf(ar_cs * 0.5f, 1.0f);
     float h0 = ap_ground(x, z), e = ap_ground(x + q, z), w = ap_ground(x - q, z), n = ap_ground(x, z + q), s = ap_ground(x, z - q);
     float cost = INFINITY;
+    ar_y[c] = h0, ar_why[c] = 1;
     if (isfinite(h0 + e + w + n + s)) {
         float grade = hypotf(e - w, n - s) / (2 * q), rough = fmaxf(fabsf(e + w - 2 * h0), fabsf(n + s - 2 * h0)) / 2;
-        int free_ = dxz(x, z, ar_sx, ar_sz) < AR_FREE_R || dxz(x, z, ar_tx, ar_tz) < AR_FREE_R;
-        cost = soil(x, z);
-        if (!free_ && (grade > AR_MAX_GRADE || rough > AR_MAX_ROUGH)) cost = INFINITY;
-        else if (!free_) cost *= (1 + 10 * fmaxf(0, grade - AR_ROAD_GRADE)) * (1 + 6 * rough);
+        float sg = fmaxf(0, grade - 0.25f), sr = fmaxf(0, rough - 0.3f);
+        cost = soil(x, z), ar_why[c] = 0;
+        if (free_at(x, z)) {}
+        else if (grade > AR_MAX_GRADE) cost = INFINITY, ar_why[c] = 2;
+        else if (rough > AR_MAX_ROUGH) cost = INFINITY, ar_why[c] = 3;
+        else cost *= (1 + 8 * fmaxf(0, grade - AR_ROAD_GRADE) + 60 * sg * sg) * (1 + 2 * rough + 20 * sr * sr);
     }
     return ar_cost[c] = cost;
 }
@@ -224,7 +232,8 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
     build_net();
     if (goal_node >= 0) tx = nodes[goal_node].x, tz = nodes[goal_node].z;
     ar_tx = tx, ar_tz = tz;
-    float x0 = fminf(x, tx) - AR_MARGIN, z0 = fminf(z, tz) - AR_MARGIN, x1 = fmaxf(x, tx) + AR_MARGIN, z1 = fmaxf(z, tz) + AR_MARGIN;
+    float mg = AR_MARGIN + 0.5f * dxz(x, z, tx, tz);   // a detour (a road round a hill) half as long again at most
+    float x0 = fminf(x, tx) - mg, z0 = fminf(z, tz) - mg, x1 = fmaxf(x, tx) + mg, z1 = fmaxf(z, tz) + mg;
     ar_cs = fmaxf(2.0f, fmaxf(x1 - x0, z1 - z0) / AR_N), ar_x0 = x0, ar_z0 = z0;
     ar_w = (int)ceilf((x1 - x0) / ar_cs), ar_h = (int)ceilf((z1 - z0) / ar_cs);
     if (ar_w > AR_N) ar_w = AR_N;
@@ -256,13 +265,14 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
     };
     ar_g[src] = 0, ar_rev[src] = 0, ar_from[src] = -1, pq.push({0, src});
     int entry = entry_node(x, z, 0);   // the network stick it would have taken before: always a way onto it
-    int looked = 0;
+    int looked = 0, steps = 0, near_c = src;
     while (!pq.empty() && !ar_done[dst]) {
         int u = pq.top().second;
         pq.pop();
         if (ar_done[u]) continue;
         ar_done[u] = 1, looked++;
         float ux = vx(u), uz = vz(u);
+        if (u < NV0 && dxz(ux, uz, tx, tz) < dxz(vx(near_c), vz(near_c), tx, tz)) near_c = u;
         if (u < NV0) {
             float cu = cell_cost(u);
             int cx = u % ar_w, cz = u / ar_w;
@@ -270,8 +280,13 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
                 for (int dx = -1; dx <= 1; dx++) {
                     if ((!dx && !dz) || cx + dx < 0 || cz + dz < 0 || cx + dx >= ar_w || cz + dz >= ar_h) continue;
                     int v = u + dx + dz * ar_w;
-                    float cv = cell_cost(v);
-                    if (isfinite(cv) && isfinite(cu)) relax(u, v, ar_cs * (dx && dz ? 1.4142f : 1) * (cu + cv) / 2, 0);
+                    float cv = cell_cost(v), l = ar_cs * (dx && dz ? 1.4142f : 1);
+                    if (!isfinite(cv) || !isfinite(cu)) continue;
+                    if (fabsf(ar_y[v] - ar_y[u]) > AR_MAX_GRADE * l && !free_at(vx(v), vz(v)) && !free_at(ux, uz)) {
+                        steps++;   // a cliff between the two
+                        continue;
+                    }
+                    relax(u, v, l * (cu + cv) / 2, 0);
                 }
             if (ar_near[u] >= 0 && isfinite(cu)) relax(u, NV0 + ar_near[u], dxz(ux, uz, nv_x[ar_near[u]], nv_z[ar_near[u]]) * cu + JOIN_COST, 0);
             if (u == src && entry >= 0) relax(u, NV0 + entry, dxz(ux, uz, nodes[entry].x, nodes[entry].z) * SOIL_DEFAULT, 0);
@@ -294,8 +309,12 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
                     }
         }
     }
-    if (!ar_done[dst]) {
-        ml_log("autopilot: no way over the ground from %.0f,%.0f to %.0f,%.0f (%d cells of %.1f m looked at)", x, z, tx, tz, looked, ar_cs);
+    if (!ar_done[dst]) {   // why: the cells it could not go on to, and how near it came
+        int why[4] = {0};
+        for (int c = 0; c < nc; c++) if (!isnan(ar_cost[c]) && !isfinite(ar_cost[c])) why[ar_why[c]]++;
+        ml_log("autopilot: no way over the ground from %.0f,%.0f to %.0f,%.0f (%d cells of %.1f m looked at; nearest %.0f,%.0f, "
+               "%.0f m short; cells too steep %d, too rough %d, off the map %d; cliffs between cells %d)", x, z, tx, tz, looked,
+               ar_cs, vx(near_c), vz(near_c), dxz(vx(near_c), vz(near_c), tx, tz), why[2], why[3], why[1], steps);
         return 0;
     }
     // the way back from the goal; then straights over the ground where they cost no more, corners rounded
@@ -346,10 +365,18 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
         wr[out++] = pr[i];
     }
     char nm[16] = "?";
-    float dens = 0;
+    float dens = 0, steep = 0;
     soil(x, z, 0, nm, &dens);
+    for (int i = 0; i + 1 < out; i++)   // the steepest it drives, every 2 m
+        for (float u = 0, l = dxz(W[i].x, W[i].z, W[i + 1].x, W[i + 1].z); u + 2 <= l; u += 2) {
+            float f0 = u / l, f1 = (u + 2) / l;
+            float y0 = ap_ground(W[i].x + (W[i + 1].x - W[i].x) * f0, W[i].z + (W[i + 1].z - W[i].z) * f0);
+            float y1 = ap_ground(W[i].x + (W[i + 1].x - W[i].x) * f1, W[i].z + (W[i + 1].z - W[i].z) * f1);
+            if (isfinite(y0 + y1)) steep = fmaxf(steep, fabsf(y1 - y0) / 2);
+        }
     ml_log("autopilot: way over the ground %.0f m (%.0f on networks), %d points, %d cells of %.1f m looked at, %.0f ms; "
-           "ground at the start: %s, density %.2f", total, on_net, out, looked, ar_cs, ((double)clock() / CLOCKS_PER_SEC - t0) * 1000, nm, dens);
+           "steepest %.0f %%; ground at the start: %s, density %.2f", total, on_net, out, looked, ar_cs,
+           ((double)clock() / CLOCKS_PER_SEC - t0) * 1000, steep * 100, nm, dens);
     return out;
 }
 
@@ -358,6 +385,14 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
 // network beside the way: taken.
 static float t_hill(float x, float z) { return 20 * expf(-(powf(x - 100, 2) + powf(z - 100, 2)) / (2 * 15 * 15)); }
 static float t_topsoil(float x, float z) { return fabsf(x - 100) < 8 && z > 60 && z < 140 ? 4.4f : 1.9f; }
+// A plateau 10 m up from z 100, a cliff at its edge but a ramp at x 150..160 (z 70..100, a third); with s_ramp 0
+// no ramp: the plateau out of reach.
+static int s_ramp = 1;
+static float t_cliff(float x, float z) {
+    if (s_ramp && x >= 150 && x <= 160) return clampf((z - 70) / 30, 0, 1) * 10;
+    return z >= 100 ? 10.0f : 0.0f;
+}
+static float t_ruts(float x, float) { return 0.15f * sinf(x * 3); }   // ruts and ripples 0.3 m deep, 2 m apart
 static void autopath_check(void) {
     static Node W[MAX_NODES];
     static int wr[MAX_NODES];
@@ -414,6 +449,29 @@ static void autopath_check(void) {
     for (int i = 0; i < n; i++) backed += wr[i];
     printf("route to a backed stretch: %d points, %d backed\n", n, backed);
     assert(backed >= 1 && wr[n - 1]);
+    nn = nl = 0, s_test_soil = 0;
+    auto steepest = [&](int n) {
+        float m = 0;
+        for (int i = 0; i + 1 < n; i++)
+            for (float u = 0, l = dxz(W[i].x, W[i].z, W[i + 1].x, W[i + 1].z); u + 1 <= l; u += 1) {
+                float f0 = u / l, f1 = (u + 1) / l;
+                m = fmaxf(m, fabsf(ap_ground(W[i].x + (W[i + 1].x - W[i].x) * f1, W[i].z + (W[i + 1].z - W[i].z) * f1) -
+                                   ap_ground(W[i].x + (W[i + 1].x - W[i].x) * f0, W[i].z + (W[i + 1].z - W[i].z) * f0)));
+            }
+        return m;
+    };
+    s_test_ground = t_cliff;
+    n = route(60, 40, 60, 160, W, wr, MAX_NODES);
+    printf("route up a cliff with a ramp beside: %d points, steepest %.2f\n", n, steepest(n));
+    assert(n >= 3 && steepest(n) < 0.45f);
+    s_ramp = 0;
+    n = route(60, 40, 60, 160, W, wr, MAX_NODES);
+    printf("route up a cliff, no ramp: %s\n", n ? "a way" : "no way");
+    assert(n == 0);
+    s_ramp = 1, s_test_ground = t_ruts;
+    n = route(40, 40, 160, 160, W, wr, MAX_NODES);
+    printf("route over ruts: %d points, %.1f m off the line\n", n, widest(n));
+    assert(n >= 2 && widest(n) < 3);
     s_test_soil = 0, s_test_ground = 0, nn = nn0, nl = nl0;
 }
 #endif

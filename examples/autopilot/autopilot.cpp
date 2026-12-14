@@ -742,9 +742,10 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
     int a = entry_node(x, z, yaw), b = nearest_node(gx, gz, ENTRY_MAX), n = 0;
     static Node W[MAX_NODES];   // the way's sticks: found over the ground and the networks (autopath.h), else the
     static int wr[MAX_NODES];   // networks' own; wr: the gear of the stretch to each
-    if (s_auto) n = route(x, z, px, pz, W, wr, MAX_NODES);
-    if (n < 2) n = 0;
-    if (n == 0 && a >= 0 && b >= 0) {
+    if (s_auto && g_site) {   // no way found: none, the job says so (not straight across the country)
+        if (!(n = route(x, z, px, pz, W, wr, MAX_NODES))) return 0;
+        if (n < 2) n = 0;
+    } else if (a >= 0 && b >= 0) {
         static int seq[MAX_NODES];
         dijkstra(a, 0);
         if (b != a && g_from[b] < 0) return 0;
@@ -2766,7 +2767,9 @@ static void job_view(void) {
 static void haul_load(Job &j) {
     ImGui::SeparatorText(tr("Load", "Ladung"));
     if (j.st[0].set && j.st[1].set && (!g_nprev[g_job][0] || !g_nprev[g_job][1]))
-        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("The networks do not join the two sticks.", "Die Netze verbinden die zwei Pflöcke nicht."));
+        ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", s_auto ? tr("No drivable way between the two sticks (too steep or rough): set a network.",
+                       "Kein befahrbarer Weg zwischen den zwei Pflöcken (zu steil oder uneben): Netz setzen.")
+                : tr("The networks do not join the two sticks.", "Die Netze verbinden die zwei Pflöcke nicht."));
     ImGui::SetNextItemWidth(200);
     ImGui::SliderFloat("##fill", &j.fill_t, 0, 60, j.fill_t > 0 ? "%.0f t" : tr("until Drive on", "bis Weiterfahren"));
     if (ImGui::IsItemDeactivatedAfterEdit()) save();
