@@ -101,7 +101,8 @@ enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING, GRADING };
 enum { D_CAL, D_PICK, D_ABOVE, D_LOWER, D_DRAG, D_CURL, D_RAISE, D_WAIT, D_SWING, D_DUMP, D_DONE };
 struct Dig {
     int step, t, cal, moved, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
-    float sg[4], j0[4], x, z, cut, want[4], t0;   // the spot and the cut's height; t0: the hauler's t, tipping
+    float sg[4], j0[4], x, z, cut, want[4], t0, r0, r1;   // the spot and the cut's height; t0: the hauler's t,
+                                                         // tipping; r0, r1: the cut's stroke, its radii
 };
 // A dozer's grading: the push it works, as legs: each a line of points a metre apart, driven forward or backed up
 // (rev), the blade raised or (blade) its edge on bt there (NAN: on the ground, carrying what it has). Piles: where it
@@ -1211,11 +1212,13 @@ static int hauler_at(int k, float bed[3], float *t) {
     return 0;
 }
 
-#define R_MIN 3.5f      // m from the slew's middle: the spots it digs, and where a hauler's bed may be
+#define R_MIN 4.5f      // m from the slew's middle: the spots it digs, and where a hauler's bed may be
+#define R_DRAG 4.0f     // m: dragged in no nearer than this (the stick folds no further down there)
 #define R_MAX 8.0f
 #define PIN_UP 1.1f     // m: the bucket's pin above its teeth as it cuts ([bucket] lip_z 1.72, the bucket about 50 deg)
 #define CUT 0.35f       // m: how deep one pass cuts
-#define OVER 2.0f       // m: the pin above the ground, the bed's rail, swinging over them
+#define OVER 2.0f       // m: the pin above the ground, swinging over it
+#define OVER_BED 3.2f   // m: the pin above the bed's rail, swinging over it and tipping (the bucket hangs ~1.7 m below)
 static const float B_DIG = 0.0f, B_DRAG = 0.9f, B_CURL = 1.9f, B_DUMP = -0.6f;   // bucket joint, rad (ponytail: as
                                                                                  // the boom's and stick's, unverified)
 static const int IN_ARM[4] = {IN_SLEW, IN_LIFT, IN_REACH, IN_TILT};
@@ -1232,10 +1235,29 @@ static void dig(Drive &d, uint8_t *in) {
     const float *hf = (const float *)(d.m + EXC_HOUSE_FWD);
     const double *pin = (const double *)(d.m + EXC_PIN);
     float house = isfinite(hf[0]) && (hf[0] || hf[2]) ? atan2f(hf[0], hf[2]) : wrap(ml_yaw(d.m) - jn[0]);
-    auto slew_to = [&](float x, float z) { g.want[0] = jn[0] - wrap(atan2f(x - (float)p.x, z - (float)p.z) - house); };
+    // where the pin is, as the game has it: aimed on that, the model only for which way to move (when it reads sane)
+    float pr = dxz((float)pin[0], (float)pin[2], (float)p.x, (float)p.z), py = (float)pin[1];
+    bool fb = isfinite(pr) && isfinite(py) && pr > 1 && pr < 15 && fabsf(py - (float)p.y) < 15;
+    float pb = fb ? atan2f((float)pin[0] - (float)p.x, (float)pin[2] - (float)p.z) : house;
+    auto slew_to = [&](float x, float z) { g.want[0] = jn[0] - wrap(atan2f(x - (float)p.x, z - (float)p.z) - pb); };
     auto arm_to = [&](float r, float y, float bucket) {   // the pin r from the slew's middle, at height y
-        arm_ik(r - FOOT_Z, y - ((float)p.y + FOOT_Y), &g.want[1], &g.want[2]);
         g.want[3] = bucket;
+        if (!fb) { arm_ik(r - FOOT_Z, y - ((float)p.y + FOOT_Y), &g.want[1], &g.want[2]); return; }
+        // the pin's error through the arm's Jacobian (arm_fk) into boom and stick: want = now + J^-1 e, each tick
+        float b = jn[1], k = b - jn[2], er = r - pr, eh = y - py;
+        float rb = -BOOM_L * sinf(b) - STICK_L * sinf(k), rs = STICK_L * sinf(k);
+        float hb = BOOM_L * cosf(b) + STICK_L * cosf(k), hs = -STICK_L * cosf(k), det = rb * hs - rs * hb;
+        if (fabsf(det) < 0.5f) { arm_ik(r - FOOT_Z, y - ((float)p.y + FOOT_Y), &g.want[1], &g.want[2]); return; }
+        float db = clampf((er * hs - eh * rs) / det, -0.6f, 0.6f), ds = clampf((rb * eh - hb * er) / det, -0.6f, 0.6f);
+        // a joint at its end: the height kept with the other, the reach given up (else it digs in to make up for it)
+        if (jn[2] + ds > JMAX[2] || jn[2] + ds < JMIN[2]) {
+            ds = clampf(jn[2] + ds, JMIN[2], JMAX[2]) - jn[2];
+            if (fabsf(hb) > 0.5f) db = clampf((eh - hs * ds) / hb, -0.6f, 0.6f);
+        } else if (jn[1] + db > JMAX[1] || jn[1] + db < JMIN[1]) {
+            db = clampf(jn[1] + db, JMIN[1], JMAX[1]) - jn[1];
+            if (fabsf(hs) > 0.5f) ds = clampf((eh - hb * db) / hs, -0.6f, 0.6f);
+        }
+        g.want[1] = jn[1] + db, g.want[2] = jn[2] + ds;
     };
     // toward the joints wanted: each input as calibrated, harder the further off; there when all are near
     auto there = [&](float tol) {
@@ -1243,7 +1265,7 @@ static void dig(Drive &d, uint8_t *in) {
         for (int i = 0; i < 4; i++) {
             int q = g.map[i];
             float e = q ? clampf(g.want[q], JMIN[q], JMAX[q]) - jn[q] : wrap(g.want[q] - jn[q]);
-            if (!isfinite(g.want[q]) || fabsf(e) < tol) continue;
+            if (!isfinite(g.want[q]) || fabsf(e) < (q ? tol : tol * 0.4f)) continue;   // the slew finer: 0.1 m out there
             ok = 0;
             cmd[i] = g.sg[i] * copysignf(fminf(1, 0.2f + 2.5f * fabsf(e)), e);
         }
@@ -1283,6 +1305,11 @@ static void dig(Drive &d, uint8_t *in) {
         float pref = have ? atan2f(bed[0] - (float)p.x, bed[2] - (float)p.z) : house;
         if (dig_spot(j, (float)p.x, (float)p.z, R_MIN, R_MAX, pref, &g.x, &g.z, &left)) {
             lv = level_at(j, g.x, g.z), g.cut = fmaxf(lv, ground(g.x, g.z, lv) - CUT);
+            // the stroke: out to 0.8 m past the spot, in to 1 m short of it, 0.3 m inside the area at most
+            float r = dxz(g.x, g.z, (float)p.x, (float)p.z), ux = (g.x - (float)p.x) / r, uz = (g.z - (float)p.z) / r;
+            auto in = [&](float q) { return in_area(j, (float)p.x + ux * q, (float)p.z + uz * q); };
+            for (g.r0 = r; g.r0 + 0.1f <= r + 0.8f && in(g.r0 + 0.4f);) g.r0 += 0.1f;
+            for (g.r1 = r; g.r1 - 0.1f >= fmaxf(R_DRAG, r - 1.0f) && in(g.r1 - 0.4f);) g.r1 -= 0.1f;
             next(D_ABOVE);
         } else if (!left) {
             next(D_DONE);
@@ -1294,20 +1321,20 @@ static void dig(Drive &d, uint8_t *in) {
         float r = dxz(g.x, g.z, (float)p.x, (float)p.z), gy = ground(g.x, g.z, lv), s = g.t * dt;
         g.t++;
         if (g.step == D_ABOVE) {   // over the spot, the bucket open
-            slew_to(g.x, g.z), arm_to(r + 0.8f, gy + OVER, B_DIG);
+            slew_to(g.x, g.z), arm_to(g.r0, gy + OVER, B_DIG);
             snprintf(d.status, sizeof d.status, "digging %.1f m above the level", gy - lv);
             if (there(0.06f) || s > 10) next(D_LOWER);
         } else if (g.step == D_LOWER) {   // down into it
-            arm_to(r + 0.8f, g.cut + PIN_UP, B_DIG);
+            arm_to(g.r0, g.cut + PIN_UP, B_DIG);
             if (there(0.05f) || s > 5) next(D_DRAG);
         } else if (g.step == D_DRAG) {   // dragged in along the cut
-            arm_to(r - 1.0f, g.cut + PIN_UP, B_DRAG);
+            arm_to(g.r1, g.cut + PIN_UP, B_DRAG);
             if (there(0.05f) || s > 6) next(D_CURL);
         } else if (g.step == D_CURL) {
             g.want[3] = B_CURL;
             if (there(0.06f) || s > 3) next(D_RAISE);
         } else if (g.step == D_RAISE) {
-            arm_to(r - 0.5f, fmaxf(gy, have ? bed[1] : gy) + OVER, B_CURL);
+            arm_to(r - 0.5f, fmaxf(gy + OVER, have ? bed[1] + OVER_BED : gy), B_CURL);
             if (there(0.08f) || s > 6) next(D_WAIT);
         } else if (g.step == D_WAIT) {   // the bucket full, until a hauler stands at the load stick
             snprintf(d.status, sizeof d.status, "bucket full: waiting for a hauler at %s's load stick",
@@ -1317,18 +1344,23 @@ static void dig(Drive &d, uint8_t *in) {
         } else if (g.step == D_SWING) {
             float rb = have ? dxz(bed[0], bed[2], (float)p.x, (float)p.z) : 0;
             if (!have) next(D_WAIT);
-            else if (rb < R_MIN || rb > R_MAX + 0.5f) {
+            else if (rb < R_DRAG - 0.5f || rb > R_MAX + 0.5f) {
                 snprintf(d.status, sizeof d.status, "the hauler's bed is %.1f m away: out of reach", rb), there(0.08f);
             } else {   // tipped once the pin is over the bed, as the game has it (or after 10 s, said in the log)
-                slew_to(bed[0], bed[2]), arm_to(rb, bed[1] + OVER, B_CURL);
+                slew_to(bed[0], bed[2]), arm_to(rb, bed[1] + OVER_BED, B_CURL);
                 snprintf(d.status, sizeof d.status, "loading the hauler, %.1f t", tl);
                 float off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
                 if ((there(0.05f) && off < 1.2f) || s > 10) {
-                    if (off >= 1.2f) ml_log("autopilot: %s: tips %.1f m off the bed's middle", j.name, off);
+                    if (off >= 1.2f)
+                        ml_log("autopilot: %s: tips %.1f m off the bed's middle: pin r %.1f y %.1f bearing %.2f, bed r %.1f y "
+                               "%.1f bearing %.2f; joints %.2f %.2f %.2f wanted %.2f %.2f %.2f; pin read %s", j.name, off, pr, py,
+                               pb, rb, bed[1] + OVER_BED, atan2f(bed[0] - (float)p.x, bed[2] - (float)p.z), jn[0], jn[1],
+                               jn[2], g.want[0], g.want[1], g.want[2], fb ? "yes" : "no");
                     g.t0 = tl, next(D_DUMP);
                 }
             }
-        } else if (g.step == D_DUMP) {
+        } else if (g.step == D_DUMP) {   // held over the bed, tipped
+            if (have) slew_to(bed[0], bed[2]), arm_to(dxz(bed[0], bed[2], (float)p.x, (float)p.z), bed[1] + OVER_BED, B_DUMP);
             g.want[3] = B_DUMP;
             if ((there(0.08f) && s > 1.5f) || s > 5) {
                 ml_log("autopilot: %s: a bucket into the hauler, %.1f t then %.1f t", j.name, g.t0, have ? tl : -1.0f);
@@ -2392,14 +2424,16 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
                 dl->AddText(ImVec2(q.x + 6, p.y - 4), IM_COL32(255, 255, 255, 230), bt);
             }
         }
-    for (int i = 0; i < nj; i++) {   // a load job's area: the line round its grade sticks on the ground, closed from 3
-        const Job &j = jobs[i];
+    for (int i = 0; i < nj; i++) {   // a load job's area: the line round its grade sticks at the level it digs down to
+        const Job &j = jobs[i];      // (in the ground: drawn through it), a thin one from the ground down to it at each
+        if (j.type != LOAD || j.na < 3) continue;
         for (int n = 0; n < j.na; n++) {
             const float *p = j.area[n], *q = j.area[(n + 1) % j.na];
-            if ((j.na > 2 || n + 1 < j.na) && screen(p[0], p[3] + 0.2f, p[2], a) && screen(q[0], q[3] + 0.2f, q[2], b))
-                dl->AddLine(a, b, col(j.col, 0.9f), 3);
+            float yp = level_at(j, p[0], p[2]), yq = level_at(j, q[0], q[2]);
+            if (screen(p[0], yp, p[2], a) && screen(q[0], yq, q[2], b)) dl->AddLine(a, b, col(j.col, 0.9f), 3);
+            if (screen(p[0], p[3], p[2], a) && screen(p[0], yp, p[2], b)) dl->AddLine(a, b, col(j.col, 0.6f), 1.5f);
         }
-        if (j.na && g_on && screen(j.area[0][0], j.area[0][3] + 1.5f, j.area[0][2], b))
+        if (g_on && screen(j.area[0][0], j.area[0][3] + 1.5f, j.area[0][2], b))
             dl->AddText(ImVec2(b.x + 6, b.y - 14), col(j.col, 1), j.name);
     }
     for (int i = 0; g_on && i < nj; i++) {   // a grade job: its road's edges or its plane's rim, at the height wanted
@@ -3412,9 +3446,11 @@ int main() {
         nd = 0;
         int seen = 0, t = 0, waited = 0;
         float low = 1e9f, off = -1;
-        auto frame = [&]() {   // the house turned by -slew from the body (as the game's 0x10020b5a8), the pin at its end
-            float hy = (float)S.yaw - jt[0], r, h;
-            arm_fk(jt[1], jt[2], &r, &h);
+        int outside = 0, cuts = 0;
+        auto frame = [&]() {   // the house turned by -slew from the body (as the game's 0x10020b5a8), the pin at its end;
+            float hy = (float)S.yaw - jt[0], r, h;   // its arm not quite the model's: longer, the foot higher and back
+            r = 1.12f * BOOM_L * cosf(jt[1]) + 0.9f * STICK_L * cosf(jt[1] - jt[2]) - 0.5f;
+            h = 1.12f * BOOM_L * sinf(jt[1]) + 0.9f * STICK_L * sinf(jt[1] - jt[2]) + 0.4f;
             hf[0] = sinf(hy), hf[1] = 0, hf[2] = cosf(hy);
             pin[0] = S.x + sinf(hy) * (FOOT_Z + r), pin[1] = FOOT_Y + h, pin[2] = S.z + cosf(hy) * (FOOT_Z + r);
             low = fminf(low, h + FOOT_Y);
@@ -3431,6 +3467,7 @@ int main() {
                 jt[q] = clampf(jt[q] + SG[i] * c * RATE[q] / 60, JMIN[q], JMAX[q]);
             }
             frame();
+            if (e.dg.step == D_DRAG) cuts++, outside += !in_area(LJ, (float)pin[0], (float)pin[2]);
             float bed[3], tl;
             if (e.dg.step == D_DUMP && was != D_DUMP && hauler_at(0, bed, &tl))
                 off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
@@ -3443,7 +3480,8 @@ int main() {
                e.dg.sg[2] > 0 ? '+' : '-', e.dg.map[3], e.dg.sg[3] > 0 ? '+' : '-', e.dg.moved, t / 60.0f,
                e.dg.step == D_WAIT ? "yes" : "NO", low);
         for (int i = 0; i < 4; i++) assert(e.dg.map[i] == MAP[i] && e.dg.sg[i] == SG[i]);
-        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.35f + PIN_UP + 0.3f);
+        printf("excavator: dragging, the pin out of the area %d of %d ticks\n", outside, cuts);
+        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.35f + PIN_UP + 0.3f && cuts && !outside);
         nd = 1;   // a hauler at the load stick
         memset(&drives[0], 0, sizeof drives[0]);
         drives[0].m = (uintptr_t)s_mach, drives[0].job = 0, drives[0].phase = LOADING;
