@@ -7,7 +7,7 @@ is back to normal.
 The game's own mods (the `mods` folder of your profile, format 2) keep working as before. This loader adds what
 they cannot do yet.
 
-> Early stage. Tested on the Dirt Town 0.2.x beta of 12 December 2026 (staging branch), macOS on Apple Silicon. Code
+> Early stage. Tested on the Dirt Town 0.2.x beta of 14 December 2026 (build D2C66119), macOS on Apple Silicon. Code
 > mods need the game build the loader knows; on another build they stay off and say so in the log.
 
 ## What it does
@@ -39,7 +39,15 @@ they cannot do yet.
   within 60 m of the load stick drives there, one further away is put there; it loads, drives over the networks
   to the unload stick, tips, and comes back, waiting while another of the job's machines stands at the load stick.
   To back up to a stick it drives past the network stick nearest and backs in; off a stick it drove onto it backs
-  out so it faces its way on. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the mod's folder.
+  out so it faces its way on. **Pause** leaves it where it stands, **Stop** ends the job. Without a network (or
+  where cheaper) it finds its own way over the ground: firm ground and roads preferred, topsoil and loose soil
+  avoided, steep slopes and heaps never (`auto_route = 0` turns that off). It stops and says so when something
+  blocks it or a slope is too steep. "+ Load material" adds a **load job**: an excavator digs the area of one colour of the
+  game's own grade sticks (belt slot 5) down to the sticks' marks and tips each bucket into the hauler waiting at
+  the load stick of the haul job it names. "+ Grade" adds a **grade job**: a dozer cuts and fills a road (with its
+  lanes) or a plane to one colour of grade sticks, a set depth per pass, pushing spoil to low spots or a pile. Each
+  job lists only machines that fit it. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the
+  mod's folder. Load and grade jobs are new and barely tested: a wheel loader does not dig yet.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left
