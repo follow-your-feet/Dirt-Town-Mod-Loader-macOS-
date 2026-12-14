@@ -48,6 +48,8 @@
 #define SITE_DOZERS 0x10c90     // site: its dozers (0x100889bb0, the debug dump)
 #define GRADE_HOLD 0x5b4        // machine: u8, the game's own grade hold on (the dump's "grade_hold holding")
 #define EXC_JOINTS 0x1284       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
+#define EXC_HOUSE_FWD 0x11e0    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
+#define EXC_PIN 0x1260          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
 #define IN_REACH 0x1c           // Which moves which, and which way, the autopilot finds out itself (dig(), D_CAL).
@@ -79,15 +81,16 @@ struct Link { int a, b; unsigned char g[2]; };   // g[0] a to b, g[1] b to a: 0 
 struct Stick { float x, y, z; int set, back; float yaw; int turn; };   // a job's stick; back: driven up to backing up;
                                                             // yaw: the machine's on it, NAN: from the network
 enum { RUNNING, PAUSED, STOPPED };   // a job: paused, its machines stand and go on; stopped, they start at the load stick
-#define MAX_AREA 32
+#define MAX_AREA 64
 enum { HAUL, LOAD, GRADE };
-// A job. Haul: st[0] the load stick, st[1] the unload stick. Load: digs the area inside its sticks (x, y as placed, z,
-// the ground there now), in the order placed, down to depth below the sticks' mean height, into the haulers of haul
-// job target as they stand at its load stick. Grade: a dozer cuts and fills the ground to the game's own grade sticks
-// of colour garea (a road lanes wide), depth at most a pass.
+// A job. Haul: st[0] the load stick, st[1] the unload stick. Load: digs the area inside the game's grade sticks of
+// colour garea, in the order placed, down to the plane through their marks (pl: y = pl[0] + pl[1] x + pl[2] z), into
+// the haulers of haul job target as they stand at its load stick; area: those sticks as read each step (x, mark, z,
+// the ground there now). Grade: a dozer cuts and fills the ground to the game's own grade sticks of colour garea (a
+// road lanes wide), depth at most a pass.
 struct Job {
     char name[32]; float col[3]; int paused; float fill_t; Stick st[2];
-    int type, target; float depth; int na; float area[MAX_AREA][4];
+    int type, target; float depth; int na; float area[MAX_AREA][4], pl[3];
     int garea, lanes;
 };
 struct Way { float x, z; int rev; float y; };     // a planned point; rev: the stretch to it is backed up; y: ground
@@ -97,9 +100,9 @@ enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING, GRADING };
 // tipped out.
 enum { D_CAL, D_PICK, D_ABOVE, D_LOWER, D_DRAG, D_CURL, D_RAISE, D_WAIT, D_SWING, D_DUMP, D_DONE };
 struct Dig {
-    int step, t, cal, moved, follows, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
-    float sg[4], j0[4], yaw0, x, z, cut, want[4], t0;   // follows: ml_yaw turns with the house (+1, -1) or not (0);
-};                                                       // the spot and the cut's height; t0: the hauler's t, tipping
+    int step, t, cal, moved, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
+    float sg[4], j0[4], x, z, cut, want[4], t0;   // the spot and the cut's height; t0: the hauler's t, tipping
+};
 // A dozer's grading: the push it works, as legs: each a line of points a metre apart, driven forward or backed up
 // (rev), the blade raised or (blade) its edge on bt there (NAN: on the ground, carrying what it has). Piles: where it
 // left spoil, to fill from later (ponytail: not saved; lost with a restart).
@@ -144,8 +147,7 @@ static char g_dir[1024], g_site_name[64];   // g_site_name: "" until the game's 
 static uintptr_t g_cur;                     // the machine the player controls
 static double g_dt = 1.0 / 60;
 static int g_off;                           // the mod switched off in the game: machines left alone
-static float s_max_kmh = 40, s_curve = 1.0f, s_steer = 6.0f, s_slew_sign = 1;   // s_slew_sign: house yaw = yaw +
-                                                                               // that * slew, when ml_yaw is the tracks'
+static float s_max_kmh = 40, s_curve = 1.0f, s_steer = 6.0f;
 static struct { void **vt; StepFn orig; } g_vts[64];   // one original step per machine class seen
 static int g_nvt;
 
@@ -269,9 +271,8 @@ static void save(void) {
         for (int s = 0; s < 2; s++)
             fprintf(f, " %.2f %.2f %.2f %d %d %.4f", j.st[s].x, j.st[s].y, j.st[s].z, j.st[s].set, j.st[s].back, j.st[s].yaw);
         fprintf(f, " %s\njt %d %d\n", j.name, j.st[0].turn, j.st[1].turn);
-        if (j.type == LOAD) fprintf(f, "jl %d %.2f\n", j.target, j.depth);
+        if (j.type == LOAD) fprintf(f, "jl %d\njla %d\n", j.target, j.garea);
         if (j.type == GRADE) fprintf(f, "jg %d %.3f %d\n", j.garea, j.depth, j.lanes);
-        for (int a = 0; j.type == LOAD && a < j.na; a++) fprintf(f, "ja %.2f %.2f %.2f\n", j.area[a][0], j.area[a][1], j.area[a][2]);
     }
     // ponytail: a machine is found again by its place in the site's machines; by more if that turns out to move
     for (int i = 0; i < nd; i++)
@@ -339,14 +340,11 @@ static void load(void) {
                           &j.st[0].back, &j.st[1].x, &j.st[1].y, &j.st[1].z, &j.st[1].set, &j.st[1].back, j.name) == 16)))
             jobs[nj++] = j;
         else if (nj && sscanf(line, "jt %d %d", &a, &b) == 2) jobs[nj - 1].st[0].turn = a, jobs[nj - 1].st[1].turn = b;
-        else if (nj && sscanf(line, "jl %d %f", &a, &j.depth) == 2) jobs[nj - 1].type = LOAD, jobs[nj - 1].target = a, jobs[nj - 1].depth = j.depth;
+        else if (nj && sscanf(line, "jla %d", &a) == 1) jobs[nj - 1].garea = a & 7;
+        else if (nj && sscanf(line, "jl %d", &a) == 1) jobs[nj - 1].type = LOAD, jobs[nj - 1].target = a;
         else if (nj && sscanf(line, "jg %d %f %d", &a, &j.depth, &b) == 3) {
             Job &q = jobs[nj - 1];
             q.type = GRADE, q.garea = a & 7, q.depth = clampf(j.depth, 0.01f, 1), q.lanes = b < 1 ? 1 : b > 8 ? 8 : b;
-        }
-        else if (nj && jobs[nj - 1].na < MAX_AREA && sscanf(line, "ja %f %f %f", &v.x, &v.y, &v.z) == 3) {
-            float *q = jobs[nj - 1].area[jobs[nj - 1].na++];
-            q[0] = v.x, q[1] = v.y, q[2] = v.z, q[3] = v.y;
         }
         else if (nd < MAX_DRIVES && sscanf(line, "m %d %d", &a, &b) == 2 && a >= 0 && a < nj && b >= 0) {
             memset(&drives[nd], 0, sizeof drives[nd]);
@@ -1115,20 +1113,40 @@ static int in_area(const Job &j, float x, float z) {
     return in;
 }
 
-// The height it digs down to: depth below the sticks' mean height as placed. ponytail: one level; a plane through
-// the sticks if the user wants slopes.
-static float area_level(const Job &j) {
-    float s = 0;
-    for (int i = 0; i < j.na; i++) s += j.area[i][1];
-    return j.na ? s / j.na - j.depth : NAN;
+// The height it digs down to at x, z: on the plane through the sticks' marks (pl, read_sticks).
+static float level_at(const Job &j, float x, float z) { return j.na >= 3 ? j.pl[0] + j.pl[1] * x + j.pl[2] * z : NAN; }
+
+// The plane through area's points (x, mark, z), least squares: exact through 3, level when they stand in a line.
+static void fit_plane(Job &j) {
+    float mx = 0, my = 0, mz = 0, xx = 0, xz = 0, zz = 0, xy = 0, zy = 0;
+    for (int i = 0; i < j.na; i++) mx += j.area[i][0] / j.na, my += j.area[i][1] / j.na, mz += j.area[i][2] / j.na;
+    for (int i = 0; i < j.na; i++) {
+        float x = j.area[i][0] - mx, y = j.area[i][1] - my, z = j.area[i][2] - mz;
+        xx += x * x, xz += x * z, zz += z * z, xy += x * y, zy += z * y;
+    }
+    float det = xx * zz - xz * xz, a = 0, c = 0;
+    if (det > 1e-3f * (xx + zz) * (xx + zz) + 1e-6f) a = (xy * zz - zy * xz) / det, c = (zy * xx - xy * xz) / det;
+    j.pl[0] = my - a * mx - c * mz, j.pl[1] = a, j.pl[2] = c;
+}
+
+// A load job's area from the game's grade sticks of its colour (g_ga, read_grade), and its plane.
+static void read_sticks(Job &j) {
+    if (!g_site) return;   // the self-check fills the area itself
+    const GArea &g = g_ga[j.garea & 7];
+    j.na = 0;
+    for (int i = 0; i < g.n && j.na < MAX_AREA; i++) {   // ponytail: 64 sticks; the game holds 256
+        float *q = j.area[j.na++];
+        q[0] = g.x[i], q[1] = g.y[i], q[2] = g.z[i], q[3] = ground(g.x[i], g.z[i], g.y[i]);
+    }
+    fit_plane(j);
 }
 
 #define DIG_CELL 1.0f   // m: the area is dug in cells this wide
 #define DIG_TOL 0.1f    // m: a cell this near the level is done
-// The next spot to dig: of the area's cells within r0..r1 of x, z the one highest above the level, a little toward
+// The next spot to dig: of the area's cells within r0..r1 of x, z the one highest above its level, a little toward
 // bearing pref (the hauler). *left: the area's cells still above the level, in reach or not. 0 when none in reach.
 static int dig_spot(const Job &j, float x, float z, float r0, float r1, float pref, float *ox, float *oz, int *left) {
-    float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f, lv = area_level(j), best = -1e9f;
+    float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f, best = -1e9f;
     for (int i = 0; i < j.na; i++)
         x0 = fminf(x0, j.area[i][0]), x1 = fmaxf(x1, j.area[i][0]), z0 = fminf(z0, j.area[i][2]), z1 = fmaxf(z1, j.area[i][2]);
     int found = 0;
@@ -1137,7 +1155,7 @@ static int dig_spot(const Job &j, float x, float z, float r0, float r1, float pr
     for (float cz = floorf(z0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cz < z1; cz += DIG_CELL)
         for (float cx = floorf(x0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cx < x1; cx += DIG_CELL) {
             if (!in_area(j, cx, cz)) continue;
-            float above = ground(cx, cz, NAN) - lv;
+            float above = ground(cx, cz, NAN) - level_at(j, cx, cz);
             if (!(above > DIG_TOL)) continue;
             ++*left;
             float r = dxz(cx, cz, x, z);
@@ -1210,9 +1228,11 @@ static void dig(Drive &d, uint8_t *in) {
     memcpy(jn, (const void *)(d.m + EXC_JOINTS), sizeof jn);
     for (int q = 0; q < 4; q++) if (!isfinite(jn[q])) jn[q] = 0;
     Pose p = pose(d.m);
-    float k = g.follows ? (float)g.follows : s_slew_sign, yaw = ml_yaw(d.m);
-    float house = g.follows ? yaw : wrap(yaw + k * jn[0]);
-    auto slew_to = [&](float x, float z) { g.want[0] = jn[0] + k * wrap(atan2f(x - (float)p.x, z - (float)p.z) - house); };
+    // the house's heading from its frame (0x10020b5a8: the body's turned by -slew, so the joint turns it the other way)
+    const float *hf = (const float *)(d.m + EXC_HOUSE_FWD);
+    const double *pin = (const double *)(d.m + EXC_PIN);
+    float house = isfinite(hf[0]) && (hf[0] || hf[2]) ? atan2f(hf[0], hf[2]) : wrap(ml_yaw(d.m) - jn[0]);
+    auto slew_to = [&](float x, float z) { g.want[0] = jn[0] - wrap(atan2f(x - (float)p.x, z - (float)p.z) - house); };
     auto arm_to = [&](float r, float y, float bucket) {   // the pin r from the slew's middle, at height y
         arm_ik(r - FOOT_Z, y - ((float)p.y + FOOT_Y), &g.want[1], &g.want[2]);
         g.want[3] = bucket;
@@ -1230,7 +1250,7 @@ static void dig(Drive &d, uint8_t *in) {
         return ok;
     };
     auto next = [&](int step) { g.step = step, g.t = 0; };
-    float bed[3], tl, lv = area_level(j);
+    float bed[3], tl, lv = level_at(j, g.x, g.z);
     int have = hauler_at(j.target, bed, &tl);
     if (d.phase != DIGGING || j.paused) {
     } else if (g.step == D_CAL) {
@@ -1240,12 +1260,11 @@ static void dig(Drive &d, uint8_t *in) {
             for (int q = 0; q < 4; q++) g.map[q] = q, g.sg[q] = 1;
         if (i >= 4) {
             g.cal = 1, next(D_PICK);
-            ml_log("autopilot: %s: excavator %d: inputs slew lift reach tilt move joints %d%c %d%c %d%c %d%c, %d of 4 moved; "
-                   "its yaw %s", j.name, d.idx, g.map[0], g.sg[0] > 0 ? '+' : '-', g.map[1], g.sg[1] > 0 ? '+' : '-', g.map[2],
-                   g.sg[2] > 0 ? '+' : '-', g.map[3], g.sg[3] > 0 ? '+' : '-', g.moved,
-                   g.follows ? (g.follows > 0 ? "turns with the house" : "turns against the house") : "is the tracks'");
+            ml_log("autopilot: %s: excavator %d: inputs slew lift reach tilt move joints %d%c %d%c %d%c %d%c, %d of 4 moved",
+                   j.name, d.idx, g.map[0], g.sg[0] > 0 ? '+' : '-', g.map[1], g.sg[1] > 0 ? '+' : '-', g.map[2],
+                   g.sg[2] > 0 ? '+' : '-', g.map[3], g.sg[3] > 0 ? '+' : '-', g.moved);
         } else {
-            if (t == 0) memcpy(g.j0, jn, sizeof jn), g.yaw0 = yaw;
+            if (t == 0) memcpy(g.j0, jn, sizeof jn);
             if (t < 36) cmd[i] = 0.7f;
             else if (t >= 56) cmd[i] = -0.7f;
             if (t == 55) {
@@ -1253,13 +1272,8 @@ static void dig(Drive &d, uint8_t *in) {
                 float dj[4];
                 for (int q = 0; q < 4; q++) dj[q] = q ? jn[q] - g.j0[q] : wrap(jn[q] - g.j0[q]);
                 for (int q = 1; q < 4; q++) if (fabsf(dj[q]) > fabsf(dj[b])) b = q;
-                if (fabsf(dj[b]) > 0.01f) {
-                    g.map[i] = b, g.sg[i] = dj[b] > 0 ? 1.0f : -1.0f, g.moved++;
-                    float r = wrap(yaw - g.yaw0) / dj[b];
-                    if (b == 0) g.follows = r > 0.5f ? 1 : r < -0.5f ? -1 : 0;
-                }
-                ml_log("autopilot: %s: input %d: joints %+.3f %+.3f %+.3f %+.3f, yaw %+.3f", j.name, i, dj[0], dj[1], dj[2],
-                       dj[3], wrap(yaw - g.yaw0));
+                if (fabsf(dj[b]) > 0.01f) g.map[i] = b, g.sg[i] = dj[b] > 0 ? 1.0f : -1.0f, g.moved++;
+                ml_log("autopilot: %s: input %d: joints %+.3f %+.3f %+.3f %+.3f", j.name, i, dj[0], dj[1], dj[2], dj[3]);
             }
             g.t++;
         }
@@ -1268,11 +1282,11 @@ static void dig(Drive &d, uint8_t *in) {
         int left;
         float pref = have ? atan2f(bed[0] - (float)p.x, bed[2] - (float)p.z) : house;
         if (dig_spot(j, (float)p.x, (float)p.z, R_MIN, R_MAX, pref, &g.x, &g.z, &left)) {
-            g.cut = fmaxf(lv, ground(g.x, g.z, lv) - CUT);
+            lv = level_at(j, g.x, g.z), g.cut = fmaxf(lv, ground(g.x, g.z, lv) - CUT);
             next(D_ABOVE);
         } else if (!left) {
             next(D_DONE);
-            ml_log("autopilot: %s: the area is dug down to %.2f", j.name, lv);
+            ml_log("autopilot: %s: the area is dug down to its sticks' marks", j.name);
         } else snprintf(d.status, sizeof d.status, "nothing left in reach (%d m² to go): move the excavator", left);
     } else if (g.step == D_DONE) {
         snprintf(d.status, sizeof d.status, "done: dug down to the level");
@@ -1305,10 +1319,14 @@ static void dig(Drive &d, uint8_t *in) {
             if (!have) next(D_WAIT);
             else if (rb < R_MIN || rb > R_MAX + 0.5f) {
                 snprintf(d.status, sizeof d.status, "the hauler's bed is %.1f m away: out of reach", rb), there(0.08f);
-            } else {
+            } else {   // tipped once the pin is over the bed, as the game has it (or after 10 s, said in the log)
                 slew_to(bed[0], bed[2]), arm_to(rb, bed[1] + OVER, B_CURL);
                 snprintf(d.status, sizeof d.status, "loading the hauler, %.1f t", tl);
-                if (there(0.05f) || s > 10) g.t0 = tl, next(D_DUMP);
+                float off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
+                if ((there(0.05f) && off < 1.2f) || s > 10) {
+                    if (off >= 1.2f) ml_log("autopilot: %s: tips %.1f m off the bed's middle", j.name, off);
+                    g.t0 = tl, next(D_DUMP);
+                }
             }
         } else if (g.step == D_DUMP) {
             g.want[3] = B_DUMP;
@@ -1846,7 +1864,8 @@ static void work(Drive &d) {
     if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
         int t = mtype(d.m);
         const char *no = t == M_LOADER ? "a wheel loader cannot load yet: take an excavator" : t != M_EXCAVATOR ? "not an excavator"
-                       : j.na < 3 ? "place 3 or more sticks round the area" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
+                       : j.na < 3 ? "its grade sticks' colour needs 3 or more sticks round the area"
+                       : g_site && g_ga[j.garea & 7].road ? "its grade sticks are a road: make them a plane" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
                        : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
         if (no) {
             snprintf(d.status, sizeof d.status, "%s", no);
@@ -1988,8 +2007,7 @@ static void step(uintptr_t site) {
     for (int j = 0; j < nj; j++)
         for (int w = 0; w < 2; w++)
             if (jobs[j].st[w].set) jobs[j].st[w].y = ground(jobs[j].st[w].x, jobs[j].st[w].z, jobs[j].st[w].y);
-    for (int j = 0; j < nj; j++)   // the area sticks: the ground under them now (their own height stays as placed)
-        for (int a = 0; a < jobs[j].na; a++) jobs[j].area[a][3] = ground(jobs[j].area[a][0], jobs[j].area[a][2], jobs[j].area[a][3]);
+    for (int j = 0; j < nj; j++) if (jobs[j].type == LOAD) read_sticks(jobs[j]);
     preview();
 }
 
@@ -2004,7 +2022,6 @@ static void load_settings(void) {
               "curve_speed = 1.0    # how fast it takes bends: 0.5 careful, 1.5 brave\n"
               "steer_gain = 6       # how hard it steers onto the line: lower if it weaves, higher if it runs wide\n"
               "turn_radius = 6.5    # m: the turns planned to turn round; higher if it cannot follow them\n"
-              "slew_sign = 1        # -1 if an excavator swings the wrong way to the hauler\n"
               "auto_route = 1       # 1: finds its way over the ground, taking networks near it; 0: networks only\n"
               "network_cost = 1.0   # a metre on a network, against 1 on a road, 2 raw dirt: lower keeps to them more\n"
               "blade_m3 = 3         # m3 a dozer's blade pushes before it carries it off to a pile\n", f);
@@ -2017,7 +2034,6 @@ static void load_settings(void) {
             if (!strcmp(key, "curve_speed")) s_curve = clampf(val, 0.2f, 3);
             if (!strcmp(key, "steer_gain")) s_steer = clampf(val, 1, 20);
             if (!strcmp(key, "turn_radius")) s_turn_r = clampf(val, 3, 30);
-            if (!strcmp(key, "slew_sign")) s_slew_sign = val < 0 ? -1.0f : 1.0f;
             if (!strcmp(key, "auto_route")) s_auto = val != 0;
             if (!strcmp(key, "network_cost")) s_net_cost = clampf(val, 0.2f, 3);
             if (!strcmp(key, "blade_m3")) s_blade_m3 = clampf(val, 0.5f, 20);
@@ -2090,16 +2106,10 @@ static bool aim(float out[3]) {
     return true;
 }
 
-// The stick aimed at (1; a job's: 3, k = job * 2 + which; a load job's area: 4, k = job * MAX_AREA + which), else the
-// stretch (2), else nothing (0).
+// The stick aimed at (1; a job's: 3, k = job * 2 + which), else the stretch (2), else nothing (0).
 static void aimed(const float at[3], int *kind, int *k) {
     float best = HOVER;
     *kind = 0, *k = -1;
-    for (int j = 0; j < nj; j++)
-        for (int a = 0; a < jobs[j].na; a++) {
-            float d = dxz(jobs[j].area[a][0], jobs[j].area[a][2], at[0], at[2]);
-            if (d < best) best = d, *kind = 4, *k = j * MAX_AREA + a;
-        }
     for (int j = 0; j < nj; j++)
         for (int w = 0; w < 2; w++) {
             float d = jobs[j].st[w].set ? dxz(jobs[j].st[w].x, jobs[j].st[w].z, at[0], at[2]) : 1e9f;
@@ -2133,7 +2143,7 @@ static float place_yaw(void) {
     float c[2] = {d.x / 2, d.y / 2};
     double o[3], v[3];
     float yaw = ml_screen_ray(c, o, v) ? atan2f((float)v[0], (float)v[2]) : 0;
-    bool back = g_place && g_place < 3 && g_job >= 0 && g_job < nj && jobs[g_job].st[g_place - 1].back;
+    bool back = g_place && g_job >= 0 && g_job < nj && jobs[g_job].st[g_place - 1].back;
     return back ? wrap(yaw + (float)M_PI) : yaw;
 }
 
@@ -2151,19 +2161,13 @@ static void use(const float at[3], int hk, int hi) {
     }
     if (g_click) {
         g_click = 0;
-        if (g_place == 3 && g_job >= 0 && g_job < nj) {   // an area stick: placed in turn until the button again
-            Job &j = jobs[g_job];
-            if (j.na < MAX_AREA) {
-                float *q = j.area[j.na++];
-                q[0] = at[0], q[1] = at[1], q[2] = at[2], q[3] = at[1];
-            }
-        } else if (g_place && g_job >= 0 && g_job < nj) {
+        if (g_place && g_job >= 0 && g_job < nj) {
             Stick &s = jobs[g_job].st[g_place - 1];
             s.yaw = place_yaw();
             s.x = at[0], s.y = at[1], s.z = at[2], s.set = 1;
             g_place = 0;
-        } else if (hk == 3 || hk == 4) {   // a job's stick: its job in the window
-            g_view = 2, g_job = hk == 3 ? hi / 2 : hi / MAX_AREA;
+        } else if (hk == 3) {   // a job's stick: its job in the window
+            g_view = 2, g_job = hi / 2;
         } else if (hk == 1) {
             if (g_sel == hi) g_sel = -1;
             else join(g_sel, hi), g_sel = hi, g_net = nodes[hi].net;
@@ -2183,11 +2187,7 @@ static void use(const float at[3], int hk, int hi) {
     if (g_f_down && !was) g_f_since = now, g_f_kind = hk, g_f_k = hi, g_f_done = 0;
     if (g_f_down && !g_f_done && g_f_kind && now - g_f_since > HOLD) {
         if (g_f_kind == 3) jobs[g_f_k / 2].st[g_f_k % 2].set = 0;
-        else if (g_f_kind == 4) {
-            Job &j = jobs[g_f_k / MAX_AREA];
-            int a = g_f_k % MAX_AREA;
-            if (a < j.na) memmove(j.area[a], j.area[a + 1], sizeof j.area[0] * (j.na - a - 1)), j.na--;
-        } else if (g_f_kind == 2) del_link(g_f_k);
+        else if (g_f_kind == 2) del_link(g_f_k);
         else {
             if (g_sel == g_f_k) g_sel = -1;
             else if (g_sel > g_f_k) g_sel--;
@@ -2198,7 +2198,6 @@ static void use(const float at[3], int hk, int hi) {
     }
     if (!g_f_down && was && !g_f_done) {   // F short: what it aims at in the window; at nothing, none selected
         if (g_f_kind == 3) g_view = 2, g_job = g_f_k / 2, g_place = 0;
-        else if (g_f_kind == 4) g_view = 2, g_job = g_f_k / MAX_AREA, g_place = 0;
         else if (g_f_kind == 1) g_view = 1, g_sel = g_f_k, g_net = nodes[g_f_k].net;
         else g_sel = -1;
     }
@@ -2393,21 +2392,15 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
                 dl->AddText(ImVec2(q.x + 6, p.y - 4), IM_COL32(255, 255, 255, 230), bt);
             }
         }
-    for (int i = 0; i < nj; i++) {   // a load job's area: its sticks, and the line round it on the ground, closed from 3
+    for (int i = 0; i < nj; i++) {   // a load job's area: the line round its grade sticks on the ground, closed from 3
         const Job &j = jobs[i];
         for (int n = 0; n < j.na; n++) {
             const float *p = j.area[n], *q = j.area[(n + 1) % j.na];
             if ((j.na > 2 || n + 1 < j.na) && screen(p[0], p[3] + 0.2f, p[2], a) && screen(q[0], q[3] + 0.2f, q[2], b))
                 dl->AddLine(a, b, col(j.col, 0.9f), 3);
         }
-        for (int n = 0; n < j.na; n++) {
-            float w = stake(dl, j.area[n][0], j.area[n][3], j.area[n][2], j.col, false, 1, &b);
-            if (!w || !g_on) continue;
-            char t[48];
-            if (n) snprintf(t, sizeof t, "%d", n + 1);
-            else snprintf(t, sizeof t, "%s 1", j.name);
-            dl->AddText(ImVec2(b.x + w + 3, b.y - 14), col(j.col, 1), t);
-        }
+        if (j.na && g_on && screen(j.area[0][0], j.area[0][3] + 1.5f, j.area[0][2], b))
+            dl->AddText(ImVec2(b.x + 6, b.y - 14), col(j.col, 1), j.name);
     }
     for (int i = 0; g_on && i < nj; i++) {   // a grade job: its road's edges or its plane's rim, at the height wanted
         static Surf s;
@@ -2429,10 +2422,6 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
         }
     }
     if (!g_on) return;
-    if (hk == 4 && !g_place) {
-        const float *q = jobs[hi / MAX_AREA].area[hi % MAX_AREA];
-        ring(dl, q[0], q[3], q[2], 4, IM_COL32(255, 255, 255, 150), 2);
-    }
     if (g_sel >= 0 && g_sel < nn) ring(dl, nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, 8, IM_COL32(255, 255, 255, 230), 3);
     if (hk == 1 && !g_place) ring(dl, nodes[hi].x, nodes[hi].y, nodes[hi].z, 4, IM_COL32(255, 255, 255, 150), 2);
     if (hk == 3 && !g_place) {
@@ -2445,19 +2434,13 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
         dl->PathArcTo(c, 14, (float)-M_PI / 2, (float)(-M_PI / 2 + f * 2 * M_PI), 32);
         dl->PathStroke(IM_COL32(255, 80, 60, 230), 4.0f);
     }
-    if (!have_at || ((hk == 1 || hk == 3 || hk == 4) && !g_place)) return;
+    if (!have_at || ((hk == 1 || hk == 3) && !g_place)) return;
     // the stick a click sets, half seen, and the stretch it joins with
     bool job = g_place && g_job >= 0 && g_job < nj;
     const float *c = job ? jobs[g_job].col : g_net < nnet ? nets[g_net].col : PALETTE[nnet % 8];
     bool moving = !job && ImGui::GetIO().KeyShift && g_sel >= 0;
-    if (job && g_place < 3) ghost(dl, at[0], at[1], at[2], place_yaw(), c, 0.5f);
-    stake(dl, at[0], at[1], at[2], c, job && g_place < 3, 0.5f, 0);
-    if (job && g_place == 3 && jobs[g_job].na) {   // the area's line on to it, and back to its first stick
-        const Job &j = jobs[g_job];
-        const float *l = j.area[j.na - 1], *f = j.area[0];
-        if (screen(l[0], l[3] + 0.2f, l[2], a) && screen(at[0], at[1] + 0.2f, at[2], b)) dl->AddLine(a, b, col(c, 0.5f), 3);
-        if (j.na > 1 && screen(f[0], f[3] + 0.2f, f[2], a) && screen(at[0], at[1] + 0.2f, at[2], b)) dl->AddLine(a, b, col(c, 0.3f), 2);
-    }
+    if (job) ghost(dl, at[0], at[1], at[2], place_yaw(), c, 0.5f);
+    stake(dl, at[0], at[1], at[2], c, job, 0.5f, 0);
     if (!job && !moving && g_sel >= 0 && screen(nodes[g_sel].x, nodes[g_sel].y + 0.3f, nodes[g_sel].z, a) &&
         screen(at[0], at[1] + 0.3f, at[2], b))
         dl->AddLine(a, b, col(c, 0.5f), 3);
@@ -2474,8 +2457,7 @@ static void group_box(void) {
     const float *c;
     if (g_place && g_job >= 0 && g_job < nj) {
         snprintf(name, sizeof name, "%s", jobs[g_job].name);
-        if (g_place == 3) snprintf(count, sizeof count, "%d %s", jobs[g_job].na, tr("area sticks", "Flächenpflöcke"));
-        else snprintf(count, sizeof count, "%s", g_place == 1 ? tr("load stick", "Ladepflock") : tr("unload stick", "Abladepflock"));
+        snprintf(count, sizeof count, "%s", g_place == 1 ? tr("load stick", "Ladepflock") : tr("unload stick", "Abladepflock"));
         c = jobs[g_job].col;
     } else if (g_net < nnet) {
         int n = 0;
@@ -2503,18 +2485,16 @@ static void group_box(void) {
 
 static void hints(int hk, int hi) {
     const char *lmb = ml_tr("LMB");
-    if (g_place == 3) ml_hint(tr("Place the next area stick", "Nächsten Flächenpflock setzen"), lmb);
-    else if (g_place) ml_hint(g_place == 1 ? tr("Place the load stick", "Ladepflock setzen") : tr("Place the unload stick", "Abladepflock setzen"), lmb);
-    if (g_place == 3) {
-    } else if (g_place) ml_hint(tr("It drives in the way you look", "Fährt in Blickrichtung hinein"), tr("Camera", "Kamera"));
-    else if (hk == 3 || hk == 4) ml_hint(tr("Show its job", "Auftrag zeigen"), lmb);
+    if (g_place) ml_hint(g_place == 1 ? tr("Place the load stick", "Ladepflock setzen") : tr("Place the unload stick", "Abladepflock setzen"), lmb);
+    if (g_place) ml_hint(tr("It drives in the way you look", "Fährt in Blickrichtung hinein"), tr("Camera", "Kamera"));
+    else if (hk == 3) ml_hint(tr("Show its job", "Auftrag zeigen"), lmb);
     else if (hk == 1 && g_sel == hi) ml_hint(tr("Deselect", "Abwählen"), lmb);
     else if (hk == 1) ml_hint(g_sel >= 0 ? tr("Join", "Verbinden") : tr("Select", "Auswählen"), lmb);
     else ml_hint(ml_tr("Place a stick"), lmb);
     if (g_sel >= 0 && !g_place) ml_hint(tr("Move the selected stick", "Gewählten Pflock versetzen"), "Shift");
     if (hk == 2) ml_hint(tr("Remove the stretch (hold)", "Strecke entfernen (halten)"), "F");
     else ml_hint(ml_tr("Remove a stick (hold)"), "F");
-    if (hk == 1 || hk == 3 || hk == 4) ml_hint(tr("Settings", "Einstellungen"), "F");
+    if (hk == 1 || hk == 3) ml_hint(tr("Settings", "Einstellungen"), "F");
     else if (g_sel >= 0) ml_hint(tr("Select none", "Nichts auswählen"), "F");
     ml_hint(tr("Next network", "Nächstes Netz"), "Tab");
     ml_hint(tr("Use the window", "Fenster bedienen"), "Alt");
@@ -2825,37 +2805,32 @@ static void load_view(Job &j) {
     }
     ImGui::SameLine();
     ImGui::TextDisabled("%s", tr("as they stand at its load stick", "wenn sie an dessen Ladepflock stehen"));
-    ImGui::SeparatorText(tr("Area to dig", "Aushubfläche"));
-    bool placing = g_place == 3;
-    if (ImGui::Button(placing ? tr("Done", "Fertig") : j.na ? tr("Add sticks", "Pflöcke anfügen") : tr("Place sticks", "Pflöcke setzen")))
-        g_place = placing ? 0 : 3;
-    if (placing && !g_foot) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", tr("(on foot)", "(zu Fuß)"));
+    ImGui::SeparatorText(tr("Area to dig: the game's grade sticks", "Aushubfläche: Vermessungspflöcke des Spiels"));
+    for (int g = 0; g < 8; g++) {   // the groups as the game colours them (Tab in its grade sticks tool)
+        char id[16];
+        snprintf(id, sizeof id, "##grp%d", g);
+        if (g) ImGui::SameLine();
+        const float *c = g_ga[g].col;
+        if (ImGui::ColorButton(id, ImVec4(c[0], c[1], c[2], 1), ImGuiColorEditFlags_NoTooltip, ImVec2(22, 22))) j.garea = g, save();
+        if (g == j.garea) ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32_WHITE, 0.0f, 0, 3.0f);
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("%d %s", j.na, tr("sticks", "Pflöcke"));
-    if (j.na) {
-        ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Remove the last", "Letzten entfernen"))) j.na--, save();
-        ImGui::SameLine();
-        if (ImGui::SmallButton(tr("Remove all", "Alle entfernen"))) j.na = 0, save();
+    ImGui::TextDisabled("%s %d: %d %s", tr("colour", "Farbe"), j.garea + 1, j.na, tr("sticks", "Pflöcke"));
+    if (j.na < 3) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("3 sticks or more close in an area.", "Erst ab 3 Pflöcken ist es eine Fläche."));
+    else if (g_ga[j.garea & 7].road) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("These sticks are a road: make them a plane.", "Diese Pflöcke sind eine Straße: auf Planum stellen."));
+    else {
+        float lo = 1e9f, hi = -1e9f;
+        for (int n = 0; n < j.na; n++) lo = fminf(lo, j.area[n][1]), hi = fmaxf(hi, j.area[n][1]);
+        ImGui::TextDisabled("%s %.2f .. %.2f m", tr("down to the plane through their marks:", "bis zur Ebene durch ihre Marken:"), lo, hi);
     }
-    if (j.na && j.na < 3) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", tr("3 sticks or more close in an area.", "Erst ab 3 Pflöcken ist es eine Fläche."));
-    ImGui::SetNextItemWidth(200);
-    ImGui::SliderFloat("##depth", &j.depth, 0, 10, tr("%.1f m deep", "%.1f m tief"));
-    if (ImGui::IsItemDeactivatedAfterEdit()) save();
-    if (j.na) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s %.1f m", tr("below the sticks: down to height", "unter den Pflöcken: bis Höhe"), area_level(j));
-    }
-    ImGui::TextDisabled("%s", tr("The sticks join in the order placed. The excavator digs\n"
-                                 "from where it stands: park it by the area, the haul job's\n"
-                                 "load stick within 8 m of it. Wheel loaders: not yet.",
-                                 "Die Pfl\xc3\xb6" "cke verbinden sich in der Reihenfolge des Setzens.\n"
-                                 "Der Bagger gr\xc3\xa4" "bt von seinem Standplatz aus: neben der Fl\xc3\xa4" "che\n"
-                                 "abstellen, der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m\n"
-                                 "entfernt. Radlader: noch nicht."));
+    ImGui::TextDisabled("%s", tr("Plant the sticks with the game's grade sticks tool and set\n"
+                                 "each one's mark there; they join in the order planted.\n"
+                                 "The excavator digs from where it stands: park it by the area,\n"
+                                 "the haul job's load stick within 8 m of it. Wheel loaders: not yet.",
+                                 "Pfl\xc3\xb6" "cke mit dem Vermessungswerkzeug des Spiels setzen und dort\n"
+                                 "je Pflock die Marke einstellen; sie verbinden sich in der Reihenfolge des Setzens.\n"
+                                 "Der Bagger gr\xc3\xa4" "bt von seinem Standplatz aus: neben der Fl\xc3\xa4" "che abstellen,\n"
+                                 "der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m entfernt. Radlader: noch nicht."));
 }
 
 // A grade job's own settings: which colour of the game's grade sticks it follows (only those placed), how deep a
@@ -2996,7 +2971,6 @@ static void frame(void) {
     if (have) aimed(at, &hk, &hi), use(at, hk, hi);
     if (hk == 1 && hi >= nn) hk = 0;   // removed by use()
     if (hk == 2 && hi >= nl) hk = 0;
-    if (hk == 4 && (hi / MAX_AREA >= nj || hi % MAX_AREA >= jobs[hi / MAX_AREA].na)) hk = 0;
     if (g_on || g_show) draw(ImGui::GetBackgroundDrawList(), at, have, hk, hi);
     banner();
     if (!g_on) return;
@@ -3354,11 +3328,32 @@ int main() {
     Job &LJ = jobs[1];
     memset(&LJ, 0, sizeof LJ);
     snprintf(LJ.name, sizeof LJ.name, "Load 2");
-    LJ.type = LOAD, LJ.target = 0, LJ.depth = 0.5f;
+    LJ.type = LOAD, LJ.target = 0, LJ.garea = 3;
     static const float A[4][2] = {{8, 8}, {16, 8}, {16, 16}, {8, 16}};
-    for (auto &a : A) { float *q = LJ.area[LJ.na++]; q[0] = a[0], q[1] = 0, q[2] = a[1], q[3] = 0; }
+    auto fill = [&]() {
+        LJ.na = 0;
+        for (auto &a : A) { float *q = LJ.area[LJ.na++]; q[0] = a[0], q[1] = -0.5f, q[2] = a[1], q[3] = 0; }
+        fit_plane(LJ);
+    };
+    fill();
     assert(in_area(LJ, 12, 12) && !in_area(LJ, 7, 12) && !in_area(LJ, 12, 17));
-    assert(fabsf(area_level(LJ) + 0.5f) < 1e-5f);
+    assert(fabsf(level_at(LJ, 12, 12) + 0.5f) < 1e-5f && fabsf(level_at(LJ, 30, -4) + 0.5f) < 1e-4f);
+    {   // marks on a slope: the plane through them, exact through 3 and through 4 on it; in a line: level
+        Job c;
+        memset(&c, 0, sizeof c);
+        static const float P[4][3] = {{0, 1, 0}, {10, 2, 0}, {10, 0, 10}, {0, -1, 10}};   // y = 1 + 0.1 x - 0.2 z
+        for (int n = 3; n <= 4; n++) {
+            c.na = 0;
+            for (int i = 0; i < n; i++) c.area[c.na][0] = P[i][0], c.area[c.na][1] = P[i][1], c.area[c.na++][2] = P[i][2];
+            fit_plane(c);
+            assert(fabsf(level_at(c, 5, 5) - 0.5f) < 1e-4f && fabsf(level_at(c, 20, -3) - 3.6f) < 1e-3f);
+        }
+        static const float Q[3][3] = {{0, 1, 0}, {5, 2, 5}, {10, 3, 10}};
+        c.na = 0;
+        for (auto &q : Q) c.area[c.na][0] = q[0], c.area[c.na][1] = q[1], c.area[c.na++][2] = q[2];
+        fit_plane(c);
+        assert(fabsf(level_at(c, 0, 10) - 2) < 1e-4f);
+    }
     {   // an L: its notch is not in it
         Job c;
         memset(&c, 0, sizeof c);
@@ -3386,9 +3381,9 @@ int main() {
     snprintf(g_site_name, sizeof g_site_name, "apcheck");
     save();
     ::load();
-    assert(nj == 2 && jobs[0].type == HAUL && jobs[1].type == LOAD && jobs[1].target == 0 && jobs[1].na == 4 &&
-           fabsf(jobs[1].depth - 0.5f) < 1e-3f && jobs[1].area[2][0] == 16 && jobs[1].area[2][3] == 0);
+    assert(nj == 2 && jobs[0].type == HAUL && jobs[1].type == LOAD && jobs[1].target == 0 && jobs[1].garea == 3);
     remove(fp);
+    fill();   // as the step reads them from the game
     jobs[0].paused = jobs[1].paused = RUNNING;
     {   // an excavator by the load stick takes it from no hauler
         static uint8_t exc[0x2000];
@@ -3405,7 +3400,8 @@ int main() {
     {   // the excavator: its levers the other way round than the names say for slew and stick; it finds that out,
         // digs a bucket, waits for a hauler, swings over its bed and tips
         static uint8_t exc[0x2000];
-        float *jt = (float *)(exc + EXC_JOINTS);
+        float *jt = (float *)(exc + EXC_JOINTS), *hf = (float *)(exc + EXC_HOUSE_FWD);
+        double *pin = (double *)(exc + EXC_PIN);
         jt[0] = 0, jt[1] = 0.52f, jt[2] = 2.09f, jt[3] = 1.75f;
         static const int MAP[4] = {0, 1, 2, 3};
         static const float SG[4] = {-1, 1, -1, 1}, RATE[4] = {0.6f, 0.27f, 0.45f, 1.0f};
@@ -3415,9 +3411,18 @@ int main() {
         e.m = (uintptr_t)exc, e.job = 1, e.phase = DIGGING;
         nd = 0;
         int seen = 0, t = 0, waited = 0;
-        float low = 1e9f;
+        float low = 1e9f, off = -1;
+        auto frame = [&]() {   // the house turned by -slew from the body (as the game's 0x10020b5a8), the pin at its end
+            float hy = (float)S.yaw - jt[0], r, h;
+            arm_fk(jt[1], jt[2], &r, &h);
+            hf[0] = sinf(hy), hf[1] = 0, hf[2] = cosf(hy);
+            pin[0] = S.x + sinf(hy) * (FOOT_Z + r), pin[1] = FOOT_Y + h, pin[2] = S.z + cosf(hy) * (FOOT_Z + r);
+            low = fminf(low, h + FOOT_Y);
+        };
+        frame();
         auto tick = [&]() {
             uint8_t in[IN_SIZE] = {0};
+            int was = e.dg.step;
             dig(e, in);
             for (int i = 0; i < 4; i++) {
                 float c;
@@ -3425,9 +3430,10 @@ int main() {
                 int q = MAP[i];
                 jt[q] = clampf(jt[q] + SG[i] * c * RATE[q] / 60, JMIN[q], JMAX[q]);
             }
-            float r, h;
-            arm_fk(jt[1], jt[2], &r, &h);
-            low = fminf(low, h + FOOT_Y);
+            frame();
+            float bed[3], tl;
+            if (e.dg.step == D_DUMP && was != D_DUMP && hauler_at(0, bed, &tl))
+                off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
             seen |= 1 << e.dg.step;
             t++;
         };
@@ -3443,8 +3449,8 @@ int main() {
         drives[0].m = (uintptr_t)s_mach, drives[0].job = 0, drives[0].phase = LOADING;
         seen = 0, t = 0;
         while (t < 60 * 60 && !((seen & (1 << D_DUMP)) && e.dg.step == D_PICK)) tick();
-        printf("a hauler come: %s\n", seen & (1 << D_DUMP) ? "swung over, tipped, digs on" : "NOT tipped");
-        assert((seen & (1 << D_SWING)) && (seen & (1 << D_DUMP)) && e.dg.step == D_PICK);
+        printf("a hauler come: %s, the pin %.2f m off the bed's middle\n", seen & (1 << D_DUMP) ? "swung over, tipped, digs on" : "NOT tipped", off);
+        assert((seen & (1 << D_SWING)) && (seen & (1 << D_DUMP)) && e.dg.step == D_PICK && off >= 0 && off < 1.2f);
         nd = 0;
     }
 
