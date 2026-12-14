@@ -165,6 +165,7 @@ static void page(void) {
     ImGui::PopFont();
     ImGui::PushFont(nullptr, fs);
     ImGui::PushStyleColor(ImGuiCol_Text, dim);
+    ImGui::Text("%s %s, %s %s %s", tr("Loader", "Loader"), ML_VERSION, tr("built", "gebaut"), __DATE__, __TIME__);
     ImGui::TextUnformatted(tr("Mods of the macOS mod loader. The game's own mods are under MODS.",
                               "Mods des Mac-Modloaders. Die Mods des Spiels findest du unter MODS."));
     ImGui::TextUnformatted(tr("New mod: put its folder into the mods folder. Code mods switch at once.",
