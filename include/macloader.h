@@ -16,7 +16,7 @@ extern "C" {
 #endif
 #pragma GCC visibility push(default)
 
-#define ML_VERSION "0.10.0"
+#define ML_VERSION "0.11.0"
 
 #ifdef __cplusplus
 #define ML_EXTERN_C extern "C"
