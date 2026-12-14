@@ -28,17 +28,18 @@ they cannot do yet.
 - **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): road networks of sticks and haul jobs that
   machines work on their own, with nobody in the seat. **0** takes up its tool (slot 0 of the belt); it works as the
   game's grade sticks: walk and look as ever, a stick shows where you aim, a **left click** sets it, joined to the
-  selected stick (on a stick: selects it or joins it), **F** selects none, **F held** on a stick or a stretch removes
-  it, **Tab** goes to the next network, **1** or any other tool puts it away. Its window shows beside that; hold
-  **Alt** to use it with the mouse pointer. **Road networks**, each in its own colour: one picked shows, for the
-  selected stick, how each of its stretches is driven, each way: forward, backing up, or not at all (arrows in the
-  world). **Jobs**: "+ Haul material" adds one, with a load stick and an unload stick (striped in the job's colour),
-  each driven up to forward or backing up, its machines, and the tonnes a hauler waits for at the load stick (or
-  **Drive on**). The two ways show beside the stretches in the job's colour. **Start** puts each machine at the
-  load stick; it loads, drives over the networks to the unload stick, tips, and comes back, waiting while another
-  of the job's machines stands at the load stick. A stick backed up to turns 10 m beyond the network stick nearest
-  it, unless the network's own stretches bring it there backing up. Each site has its own networks and jobs.
-  Speeds: `autopilot.toml` in the mod's folder.
+  selected stick (on a stick: selects it or joins it), **F** on a stick shows its settings in the window (on a job's
+  stick: its job), **F held** on a stick or a stretch removes it, **Tab** goes to the next network, **1** or any
+  other tool puts it away. Its window shows beside that; **Alt** gives it the mouse pointer and takes it back.
+  **Road networks**, each in its own colour: for a stick, each stretch to its neighbours is driven forward only,
+  backing up only, either, or not at all, each way (arrows in the world). **Jobs**: "+ Haul material" adds one,
+  with a load stick and an unload stick (striped in the job's colour), each driven up to forward or backing up, its
+  machines, and the tonnes a hauler waits for at the load stick (or **Drive on**). The two ways, turns included,
+  show in the job's colour, beside the stretches along the network, dashed where backing up. **Start**: a machine
+  within 60 m of the load stick drives there, one further away is put there; it loads, drives over the networks
+  to the unload stick, tips, and comes back, waiting while another of the job's machines stands at the load stick.
+  To back up to a stick it drives past the network stick nearest and backs in; off a stick it drove onto it backs
+  out so it faces its way on. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the mod's folder.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left

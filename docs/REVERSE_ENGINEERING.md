@@ -195,9 +195,10 @@ winch, `+0x2c` outlet, `+0x30` track left, `+0x34` track right, `+0x38` range, `
 rotator tilt, `+0x48` rotator turn, `+0x4c` gripper, `+0xd8` walk x, y. A machine steps with it whether or not
 anyone sits in it: the autopilot drives a hauler nobody sits in.
 
-A hauler's bed load is a float in kg at `+0x13ac` of the machine: the game's debug dump (`0x100b4d940`) prints it
-as `payload_kg` in "hauler tip %.2f gate %.2f payload_kg %.0f tailgate %s", after `0x100889508` has checked the
-machine against the site's list of haulers. The site's name is in the game's own log, `run.<time>.<pid>.log` in the
+A hauler's bed load is a float in kg at `+0x13ac` of the machine: the game's debug dump (`0x100b52c28` in build
+D2C66119) prints it as `payload_kg` in "hauler tip %.2f gate %.2f payload_kg %.0f tailgate %s", after
+`0x1008895ac` has checked the machine against the site's list of haulers: `site + 0x10ca8` points to `{machine
+**begin, **end}`. The site's name is in the game's own log, `run.<time>.<pid>.log` in the
 account's `log` folder: "site '<name>' loaded in ..." (the main menu's site is `start`).
 
 The vtables are in `__DATA_CONST` (no RTTI); `examples/autopilot` takes them off the machines at run time and puts
