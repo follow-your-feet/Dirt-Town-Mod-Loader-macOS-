@@ -53,6 +53,9 @@
 #define MAX_JOBS 32
 #define MAX_DRIVES 32
 #define MAX_PATH 1024
+#define LEAVE_TICKS 300      // full at the load stick: 5 s until it leaves, to get the bucket out of the way
+#define STUCK_NEAR 15.0f     // m from the unload stick: stuck there (no 0.3 m nearer in STUCK_S), it tips where it is
+#define STUCK_S 6.0f
 #define TIP_TICKS 780        // tipping: bed up 4 s, roll ahead with it up 4 s (the rest slides off), down 5 s
 
 typedef uint64_t (*StepFn)(void *, void *, void *, double);
@@ -74,6 +77,9 @@ struct Drive {                                    // a machine working a job
     float px, pz, py, travel, ix, iz, sx, sz, st;   // last position and yaw, throttle integral, sideways correction;
                                                     // a shunt's start and seconds
     float radius;                                   // m: the turns it drives at full lock, measured (logged)
+    float load, load0, best, stuck;                 // t in the bed (-1 none) and as it began tipping; the nearest
+                                                    // it came to the unload stick, seconds since
+    int leave;                                      // ticks until it leaves the load stick, full
     char status[96];
 };
 
@@ -580,7 +586,7 @@ struct NetPt { float x, z, yaw, cost; int rev, seg; };   // a point on the netwo
 // Reeds-Shepp ways, as few changes of gear as can be. Without a network near, a turn straight to the stick. 0 when
 // the networks do not join.
 static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to_yaw, float off) {
-    d.np = 0;
+    d.np = 0, d.best = 1e9f, d.stuck = 0;
     add_way(d, x, z, 0);
     float gx, gz;   // where its point is to be: the machine on the stick
     ref_at(to.x, to.z, to_yaw, off, &gx, &gz);
@@ -729,9 +735,11 @@ static void leg(Drive &d, int phase) {   // on from the stick it stands at to th
 
 static void arrived(Drive &d) {
     d.np = 0;
-    if (d.phase == TO_LOAD) d.phase = LOADING, d.full = 0, d.go = 0;
-    else if (d.phase == TO_UNLOAD) d.phase = TIPPING, d.wait = TIP_TICKS;
+    if (d.phase == TO_LOAD) d.phase = LOADING, d.full = 0, d.go = 0, d.leave = 0;
+    else if (d.phase == TO_UNLOAD) d.phase = TIPPING, d.wait = TIP_TICKS, d.load0 = payload_t(d.m);
+    d.best = 1e9f, d.stuck = 0;
 }
+
 
 // One tick of a machine at work: follows the planned path stretch by stretch: steers at a point a few metres along
 // the path ahead of where the machine is level with it (pure pursuit), plus a slow correction for any steady offset
@@ -746,15 +754,18 @@ static void drive(Drive &d, uint8_t *in) {
     if (lock > 0 && fabsf(art) > 0.9f * lock && v > 1 && yr > 0.01f) d.radius += (v / yr - d.radius) * 0.05f;
     float throttle = 0, steer = 0, brake = 1, lift = 0;
     int hold = 1;   // standing: handbrake on
+    d.load = payload_t(d.m);
 
     if (j.paused || d.phase == SPAWN || !j.st[0].set || !j.st[1].set) {
     } else if (d.phase == LOADING) {   // until the bed holds the load asked for (2 s on end), or Drive on
         float t = payload_t(d.m);
         d.full = j.fill_t > 0 && t >= j.fill_t ? d.full + 1 : 0;
-        if (t >= 0 && j.fill_t > 0) snprintf(d.status, sizeof d.status, "loading %.1f of %.0f t", t, j.fill_t);
+        if (d.full > 120 && !d.leave) d.leave = LEAVE_TICKS;   // full: a few seconds yet to get the bucket away
+        if (d.leave) snprintf(d.status, sizeof d.status, "full, leaves in %d s", (d.leave + 59) / 60);
+        else if (t >= 0 && j.fill_t > 0) snprintf(d.status, sizeof d.status, "loading %.1f of %.0f t", t, j.fill_t);
         else if (t >= 0) snprintf(d.status, sizeof d.status, "loading %.1f t, until Drive on", t);
         else snprintf(d.status, sizeof d.status, "at the load stick, until Drive on");
-        if (d.full > 120 || d.go) d.go = 0, leg(d, TO_UNLOAD);
+        if ((d.leave && --d.leave == 0) || d.go) d.go = 0, d.leave = 0, leg(d, TO_UNLOAD);
     } else if (d.phase == TIPPING) {
         lift = d.wait > 300 ? 1 : -1;
         if (d.wait <= TIP_TICKS - 240 && d.wait > 300) brake = 0, hold = 0, throttle = v < 1 ? 0.35f : 0;
@@ -844,6 +855,18 @@ static void drive(Drive &d, uint8_t *in) {
             if (shunt) throttle = (v < 1.5f ? clampf(0.4f + 0.2f * d.st, 0, 1) : 0) * (rev ? 1 : -1), brake = 0;   // more
             else if (rev) throttle = -throttle;                                                                    // standing
             if (v < 1.0f && lock > 0 && fabsf(steer * lock - art) > 0.15f) throttle = 0, brake = 1, d.travel = 0;   // steer first
+            // Near the unload stick and no nearer for a while (a heap from the last loads in the way): tips here.
+            if (d.phase == TO_UNLOAD) {
+                const Stick &us = j.st[1];
+                float du = dxz(x, z, us.x, us.z);
+                if (du < d.best - 0.3f) d.best = du, d.stuck = 0;
+                else if (du < STUCK_NEAR) d.stuck += dt;
+                if (d.stuck > STUCK_S) {
+                    ml_log("autopilot: %s: no nearer the unload stick than %.1f m for %.0f s, tips here", j.name, du, STUCK_S);
+                    arrived(d);
+                    throttle = 0, brake = 1, hold = 1;
+                }
+            }
             snprintf(d.status, sizeof d.status, "%s %s  %.0f km/h", shunt ? "shunting at" : rev ? "backing to" : "to",
                      d.phase == TO_LOAD ? "load" : "unload", v * 3.6f);
             static int tick;   // ponytail: a line every 2 s while the network driving is new; drop once it is proven
@@ -1329,6 +1352,28 @@ static void ghost(ImDrawList *dl, float x, float y, float z, float yaw, const fl
         arrow(dl, t0, t1, 1, line, false);
 }
 
+// What a job's machine at a stick has in its bed: the stick (0 load, 1 unload, -1 none), how far on (0..1) and
+// a line for it. Read from the drives, which the game's step fills: no game objects here.
+static int job_bar(int k, float *frac, char *txt, size_t n) {
+    for (int i = 0; i < nd; i++) {
+        const Drive &d = drives[i];
+        if (d.job != k || jobs[k].paused || d.load < 0) continue;
+        if (d.phase == LOADING) {
+            float f = jobs[k].fill_t;
+            *frac = f > 0 ? clampf(d.load / f, 0, 1) : 0;
+            if (f > 0) snprintf(txt, n, "%.1f / %.0f t", d.load, f);
+            else snprintf(txt, n, "%.1f t", d.load);
+            return 0;
+        }
+        if (d.phase == TIPPING && d.load0 > 0.05f) {
+            *frac = clampf(1 - d.load / d.load0, 0, 1);
+            snprintf(txt, n, tr("%.1f of %.1f t off", "%.1f von %.1f t abgeladen"), fmaxf(d.load0 - d.load, 0), d.load0);
+            return 1;
+        }
+    }
+    return -1;
+}
+
 static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi) {
     ImVec2 a, b;
     // the stretches on the ground; arrows where one is not driven forward both ways: one per way it is driven
@@ -1400,6 +1445,15 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
             snprintf(t, sizeof t, "%s %s%s", jobs[i].name, s ? tr("UNLOAD", "ABLADEN") : tr("LOAD", "LADEN"),
                      st.back ? tr(" (backing up)", " (rückwärts)") : "");
             dl->AddText(ImVec2(b.x + 8, b.y - 8), col(jobs[i].col, 1), t);
+            float f;
+            char bt[64];
+            if (job_bar(i, &f, bt, sizeof bt) == s) {   // under it, how full (loading) or how far tipped
+                ImVec2 p(b.x + 8, b.y + 10), q(p.x + 140, p.y + 8);
+                dl->AddRectFilled(p, q, IM_COL32(0, 0, 0, 150), 3);
+                if (f > 0) dl->AddRectFilled(p, ImVec2(p.x + 140 * f, q.y), col(jobs[i].col, 1), 3);
+                dl->AddRect(p, q, IM_COL32(255, 255, 255, 160), 3);
+                dl->AddText(ImVec2(q.x + 6, p.y - 4), IM_COL32(255, 255, 255, 230), bt);
+            }
         }
     if (!g_on) return;
     if (g_sel >= 0 && g_sel < nn) ring(dl, nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, 8, IM_COL32(255, 255, 255, 230), 3);
@@ -1528,6 +1582,13 @@ static void lists(void) {
         ImGui::SameLine();
         if (ImGui::SmallButton(j.paused == RUNNING ? tr("Pause", "Pause") : j.paused == PAUSED ? tr("Go on", "Weiter") : tr("Start", "Start")))
             j.paused = j.paused == RUNNING ? PAUSED : RUNNING, save();
+        float f;
+        char bt[64];
+        if (job_bar(k, &f, bt, sizeof bt) >= 0) {
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, ImVec4(j.col[0], j.col[1], j.col[2], 1));
+            ImGui::ProgressBar(f, ImVec2(300, 0), bt);
+            ImGui::PopStyleColor();
+        }
         ImGui::PopID();
     }
     if (ImGui::Button(tr("+ Haul material", "+ Material fahren"))) {
@@ -1726,6 +1787,24 @@ static void window(void) {
     ImGui::PopStyleColor(7);
 }
 
+// A job's machine full at the load stick: a line at the top of the screen while it counts down to leaving.
+static void banner(void) {
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    float y = 90;
+    for (int i = 0; i < nd; i++) {
+        const Drive &d = drives[i];
+        if (d.phase != LOADING || !d.leave || jobs[d.job].paused) continue;
+        char t[160];
+        snprintf(t, sizeof t, tr("%s: full (%.1f t), leaves in %d s", "%s: voll (%.1f t), fährt in %d s ab"),
+                 jobs[d.job].name, d.load, (d.leave + 59) / 60);
+        ImVec2 ts = ImGui::CalcTextSize(t), c(ImGui::GetIO().DisplaySize.x / 2, y);
+        dl->AddRectFilled(ImVec2(c.x - ts.x / 2 - 14, y - 8), ImVec2(c.x + ts.x / 2 + 14, y + ts.y + 8), IM_COL32(0, 0, 0, 170), 6);
+        dl->AddRect(ImVec2(c.x - ts.x / 2 - 14, y - 8), ImVec2(c.x + ts.x / 2 + 14, y + ts.y + 8), col(jobs[d.job].col, 1), 6.0f, 0, 2.0f);
+        dl->AddText(ImVec2(c.x - ts.x / 2, y), IM_COL32(255, 255, 255, 240), t);
+        y += ts.y + 24;
+    }
+}
+
 static void frame(void) {
     static bool started;
     if (!started) {   // here and not at start: AppKit is not up yet when the mod is started
@@ -1768,6 +1847,7 @@ static void frame(void) {
     if (hk == 1 && hi >= nn) hk = 0;   // removed by use()
     if (hk == 2 && hi >= nl) hk = 0;
     if (g_on || g_show) draw(ImGui::GetBackgroundDrawList(), at, have, hk, hi);
+    banner();
     if (!g_on) return;
     if (g_foot) hints(hk, hi), group_box();
     if (!g_typing && (ImGui::IsKeyPressed(ImGuiKey_LeftAlt, false) || ImGui::IsKeyPressed(ImGuiKey_RightAlt, false)))
@@ -1815,7 +1895,9 @@ int ml_place(uintptr_t, uintptr_t, float, float, float) { return 0; }
 }
 
 // One tick of the hauler with the input drive() wrote.
+static float s_heap[3];   // x, z, radius: a heap the hauler's point cannot get into (0: none)
 static void sim(const uint8_t *in, double dt) {
+    double ox = S.x, oz = S.z, oyaw = S.yaw;
     float th, steer, brake, hb;
     memcpy(&th, in + IN_THROTTLE, 4), memcpy(&steer, in + IN_STEER, 4), memcpy(&brake, in + IN_BRAKE, 4), memcpy(&hb, in + IN_HANDBRAKE, 4);
     const double A = 1.025, B = 2.575, LOCK = M_PI / 4, RATE = 0.6;
@@ -1829,6 +1911,9 @@ static void sim(const uint8_t *in, double dt) {
     S.yaw += (S.v * sin(g) + B * gd) / (A * cos(g) + B) * dt;
     fx += S.v * sin(S.yaw) * dt, fz += S.v * cos(S.yaw) * dt;
     S.x = fx + 0.425 * sin(S.yaw), S.z = fz + 0.425 * cos(S.yaw), S.art += da;
+    float rx, rz, ry;
+    ref((uintptr_t)s_mach, &rx, &rz, &ry);
+    if (s_heap[2] > 0 && dxz(rx, rz, s_heap[0], s_heap[1]) < s_heap[2]) S.x = ox, S.z = oz, S.yaw = oyaw, S.v = 0;
     *(float *)(s_steering + 0x28) = (float)S.art;
 }
 
@@ -1972,6 +2057,16 @@ int main() {
                    r.yaw_off * 180 / M_PI, r.changes, r.planned, r.miss, r.mx, r.mz);
             assert(r.ok && r.off < 0.5f && r.yaw_off < 0.035f && r.changes == r.planned && r.miss < 1.0f);
         }
+    // a heap on the unload stick: it backs up to it, gets no nearer and tips there
+    {
+        const Stick &u = jobs[0].st[1];
+        s_heap[0] = u.x, s_heap[1] = u.z, s_heap[2] = 4;
+        Run r = run(1);
+        s_heap[2] = 0;
+        printf("a heap on the unload stick: %s, %.1f m off\n", r.ok ? "tips" : "does NOT tip", r.off);
+        assert(r.ok && r.off > 3.5f && r.off < 9);   // off: the front's middle, 4 m on from its point
+        run(0);
+    }
     // the unload stick turned 45 degrees from the network's line; then driven onto forward; then the load stick so too
     Stick &un = jobs[0].st[1], &lo = jobs[0].st[0];
     un.yaw = wrap(stick_yaw(un, lo) + 0.8f);
