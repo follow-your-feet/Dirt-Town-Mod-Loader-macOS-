@@ -434,7 +434,8 @@ static int g_rs_end;   // the gear wanted at the end: 0 forward, 1 backed up, -1
 static Rs g_rs;        // the best so far
 static int g_rs_side;  // the side the way may swing out to, off the start's line: 0 either, 1 left, 2 right
 static float g_rs_lx, g_rs_lz;   // the start's left
-static float g_rs_stop[4];       // x, z, dx, dz: forward not past this line (a stretch only to be backed up); dx 0 none
+static float g_rs_stop[5];       // ax, az, bx, bz, on: no forward on the stretch a to b (to be backed up only), but
+                                 // where it begins
 
 static void rs_try(int type, double a, double b, double c, double d = 0, double e = 0) {
     Rs p = g_rs;
@@ -450,10 +451,14 @@ static void rs_try(int type, double a, double b, double c, double d = 0, double 
     }
     if (g_rs_end >= 0 && last >= 0 && last != (g_rs_end & 1)) cost += g_rs_end > 1 ? 1e6f : GEAR_COST;
     if (cost >= g_rs.cost) return;
-    if (g_rs_stop[2] != 0 || g_rs_stop[3] != 0) {
+    if (g_rs_stop[4] != 0) {
         bool past = false;
+        const float *g = g_rs_stop;
+        float dx = g[2] - g[0], dz = g[3] - g[1], l2 = fmaxf(dx * dx + dz * dz, 1e-4f);
         rs_walk(p, 1, [&](float x, float z, float, int rev) {
-            past = past || (!rev && (x - g_rs_stop[0]) * g_rs_stop[2] + (z - g_rs_stop[1]) * g_rs_stop[3] > 1);
+            if (rev || past || dxz(x, z, g[0], g[1]) < 5) return;
+            float u = clampf(((x - g[0]) * dx + (z - g[1]) * dz) / l2, 0, 1);
+            past = dxz(x, z, g[0] + dx * u, g[1] + dz * u) < 2.5f;
         });
         if (past) cost += 1e5f;
         if (cost >= g_rs.cost) return;
@@ -605,7 +610,8 @@ static const Rs &rs_plan(float x0, float z0, float yaw0, float x1, float z1, flo
 // ---- the way to a job's stick ----
 
 #define SETTLE 8.0f   // m: the last stretch into a stick is straight, so it stands straight on it
-#define REACH 40.0f   // m: how far along the network from its ends a way may join it or leave it
+#define REACH 40.0f
+#define TURN_NEAR 10.0f      // m: where the network's gear changes it turns round at the stick, from no further before it   // m: how far along the network from its ends a way may join it or leave it
 static float g_dbg[5];   // the self-check's trace: the last err, from, aim
 static float s_turn_r = 6.5f;   // m: the turns planned; a hauler at full lock turns about 4.7 m (hauler.toml)
 
@@ -617,13 +623,12 @@ struct NetPt { float x, z, yaw, s, cost; int rev, seg, run; };   // a point on t
 // SETTLE short of the stick, from which straight into it: forward or backing up as the stick asks. The turns are
 // Reeds-Shepp ways, as few changes of gear as can be. Without a network near, a turn straight to the stick. 0 when
 // the networks do not join.
-// A turn round where the network's gear changes at stick c: from p before it onto q after it, on c's side; into the
-// stretch after c (driven the other way) it goes forward no further than c.
-static const Rs &turn_round(const NetPt &p, const NetPt &q, const Node &c) {
-    float h = p.rev ? wrap(p.yaw + (float)M_PI) : p.yaw;   // the way it moves at p
-    g_rs_stop[0] = c.x, g_rs_stop[1] = c.z, g_rs_stop[2] = sinf(h), g_rs_stop[3] = cosf(h);
+// A turn round where the network's gear changes at stick c: from p before it onto q after it, on c's side; on the
+// stretch from c to n, to be driven in the other gear, it does not drive in this one.
+static const Rs &turn_round(const NetPt &p, const NetPt &q, const Node &c, const Node &n) {
+    g_rs_stop[0] = c.x, g_rs_stop[1] = c.z, g_rs_stop[2] = n.x, g_rs_stop[3] = n.z, g_rs_stop[4] = 1;
     const Rs &t = rs_plan(p.x, p.z, p.yaw, q.x, q.z, q.yaw, s_turn_r, q.rev ? 3 : 2, c.turn);
-    g_rs_stop[2] = g_rs_stop[3] = 0;
+    g_rs_stop[4] = 0;
     return t;
 }
 
@@ -650,12 +655,12 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
         // Points every 5 m along the network's way (each stick twice: once heading in, once heading on). The cheapest
         // way through them: joined within REACH of its start, left within REACH of its end; along the network, and
         // where its gear changes either on at once (the next stretch leaves about the way it backs: a junction) or
-        // a turn round, from a point within REACH before the stick to one within REACH after.
+        // a turn round at the stick, from TURN_NEAR before it at most to within REACH after.
         static NetPt P[1024];
         static float best_[1024];
         static int from_[1024], how_[1024];   // the point before; 0 along the network, 1 a turn round, 2 joined
         static float chg_s[MAX_NODES];
-        static int chg_n[MAX_NODES];          // where run r begins: the stick and its metres
+        static int chg_n[MAX_NODES], chg_m[MAX_NODES];   // where run r begins: the stick, the next, its metres
         int np = 0, run = 0;
         float s = 0, cost = 0;
         if (n == 1) {   // one stick: there, facing the job's stick
@@ -666,7 +671,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
             const Node &u = nodes[seq[i]], &v = nodes[seq[i + 1]];
             int rev = g_from_rev[seq[i + 1]];
             float l = dxz(u.x, u.z, v.x, v.z), w = rev ? REV_COST : 1, h = atan2f(v.x - u.x, v.z - u.z);
-            if (i > 0 && rev != g_from_rev[seq[i]]) run++, chg_s[run] = s, chg_n[run] = seq[i];
+            if (i > 0 && rev != g_from_rev[seq[i]]) run++, chg_s[run] = s, chg_n[run] = seq[i], chg_m[run] = seq[i + 1];
             float my = rev ? wrap(h + (float)M_PI) : h;
             int steps = (int)fmaxf(1, ceilf(l / 5));
             for (int k = 0; k <= steps && np < 1024; k++) {
@@ -696,11 +701,11 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
                 if (c >= 0 && best_[k] + c < best_[k + 1]) best_[k + 1] = best_[k] + c, from_[k + 1] = k, how_[k + 1] = 0;
             }
             int r = p.run + 1;   // a turn round onto the next run
-            if (r > run || p.s > chg_s[r] || chg_s[r] - p.s > REACH) continue;
+            if (r > run || p.s > chg_s[r] || chg_s[r] - p.s > TURN_NEAR) continue;
             for (int q = k + 1; q < np; q++) {
                 if (P[q].run < r) continue;
                 if (P[q].run > r || P[q].s - chg_s[r] > REACH) break;
-                const Rs &t = turn_round(p, P[q], nodes[chg_n[r]]);
+                const Rs &t = turn_round(p, P[q], nodes[chg_n[r]], nodes[chg_m[r]]);
                 float c = best_[k] + t.cost + first_gear(t, p.rev);
                 if (c < best_[q]) best_[q] = c, from_[q] = k, how_[q] = 1;
             }
@@ -723,7 +728,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
             if (how_[chain[c]] == 2) emit(rs_plan(x, z, yaw, q.x, q.z, q.yaw, s_turn_r, q.rev));
             else if (how_[chain[c]] == 1) {
                 const NetPt &p = P[chain[c + 1]];
-                emit(turn_round(p, q, nodes[chg_n[q.run]]));
+                emit(turn_round(p, q, nodes[chg_n[q.run]], nodes[chg_m[q.run]]));
             } else add_way(d, q.x, q.z, q.rev);
         }
         emit(rs_plan(P[bo].x, P[bo].z, P[bo].yaw, px, pz, to_yaw, s_turn_r, to.back ? 3 : 2, to.turn));
@@ -2118,6 +2123,30 @@ static Run run(int w) {
 }
 
 int main() {
+    // AP_SITE=<dir>/<name>: that site's saved jobs planned (flat ground), the ways printed
+    if (getenv("AP_SITE")) {
+        char *e = strrchr(getenv("AP_SITE"), '/');
+        snprintf(g_dir, sizeof g_dir, "%.*s", (int)(e - getenv("AP_SITE")), getenv("AP_SITE"));
+        snprintf(g_site_name, sizeof g_site_name, "%s", e + 1);
+        ::load();
+        for (int k = 0; k < nj; k++)
+            for (int w = 1; w >= 0; w--) {
+                const Stick &from = jobs[k].st[!w], &to = jobs[k].st[w];
+                static Drive d;
+                float fy = stick_yaw(from, to), rx, rz;
+                ref_at(from.x, from.z, fy, JOINT + BOGIE, &rx, &rz);
+                int ok = plan(d, rx, rz, fy, to, stick_yaw(to, from), JOINT + BOGIE);
+                printf("%s to the %s stick: %s, %d points\n", jobs[k].name, w ? "unload" : "load", ok ? "planned" : "NO WAY", d.np);
+                for (int q = 0; q < d.np; q++) {
+                    int near = nearest_node(d.path[q].x, d.path[q].z, 3);
+                    printf("  %.1f,%.1f%s%s", d.path[q].x, d.path[q].z, d.path[q].rev ? "R" : "", near >= 0 ? "" : "");
+                    if (near >= 0) printf("[%d]", near + 1);   // one network: its number
+                    if (q % 8 == 7) printf("\n");
+                }
+                printf("\n");
+            }
+        return 0;
+    }
     // Reeds-Shepp: each way found ends where it was asked to
     for (int i = 0; i < 400; i++) {
         float x1 = (float)(i % 20) * 3 - 30, z1 = (float)(i / 20) * 3 - 30, y0 = (float)i * 0.7f, y1 = (float)i * 1.3f;
@@ -2282,6 +2311,36 @@ int main() {
         }
         printf("the obstacle gone: %s\n", d.phase == TIPPING && !d.blocked ? "on and there" : "NOT on");
         assert(d.phase == TIPPING && !d.blocked);
+    }
+    // Valley's road: north, a bend west at stick 17, the last stretch to 18 backed up only, the unload stick beyond 18.
+    // It keeps to the road (no cutting across from far back), turns round at 17, to the side asked for.
+    nn = nl = 0;
+    static const float V[5][2] = {{358.21f, 167.45f}, {362.46f, 182.62f}, {362.89f, 196.04f}, {358.85f, 203.37f}, {329.23f, 204.69f}};
+    for (auto &v : V) nodes[nn++] = {v[0], 0, v[1], 0, 0};
+    for (int k = 0; k < 4; k++) join(k, k + 1);
+    links[3].g[0] = 2;
+    s_map = 1e9f;
+    jobs[0].st[1] = {311.15f, 0, 205.01f, 1, 1, 1.6174f, 0};
+    for (int side = 0; side < 3; side++) {
+        nodes[3].turn = side;
+        static Drive pd;
+        assert(plan(pd, 358.2f, 167.4f, 0.27f, jobs[0].st[1], 1.6174f, JOINT + BOGIE));   // from stick 14
+        float off = 0, mx = 0;
+        int nf = 0;
+        for (int q = 0; q < pd.np; q++) {
+            float m = 1e9f;
+            for (int k = 0; k < 4; k++) {
+                float dx = V[k + 1][0] - V[k][0], dz = V[k + 1][1] - V[k][1];
+                float u = clampf(((pd.path[q].x - V[k][0]) * dx + (pd.path[q].z - V[k][1]) * dz) / (dx * dx + dz * dz), 0, 1);
+                m = fminf(m, dxz(pd.path[q].x, pd.path[q].z, V[k][0] + dx * u, V[k][1] + dz * u));
+            }
+            if (pd.path[q].x > 331) off = fmaxf(off, m);   // not the 18 m on from stick 18 to the unload stick
+            if (!pd.path[q].rev && pd.path[q].z > 197) mx += pd.path[q].x, nf++;
+        }
+        mx /= fmaxf(nf, 1);
+        printf("Valley, side %d: %.1f m off the road at most, turning out at x %.1f, %d gear changes\n", side, off, mx, changes(pd));
+        assert(off < 8 && changes(pd) == 1);
+        if (side) assert(side == 1 ? mx > 359 : mx < 359);   // north-west bound, left is east
     }
     assert(down_speed(0) > 100 && down_speed(-0.1f) < s_max_kmh / 3.6f && down_speed(-0.3f) < 4);
     puts("autopilot self-check ok");
