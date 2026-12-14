@@ -201,6 +201,14 @@ D2C66119) prints it as `payload_kg` in "hauler tip %.2f gate %.2f payload_kg %.0
 **begin, **end}`. The site's name is in the game's own log, `run.<time>.<pid>.log` in the
 account's `log` folder: "site '<name>' loaded in ..." (the main menu's site is `start`).
 
+A hauler (vtable step `0x100234f50` in D2C66119) takes throttle and brake from the record always, but its steering
+only while the byte at `machine + 0xca4` is 2 (`0x100234fe8`); otherwise the wheels hold their angle. The byte is
+0..2 and saved with the site (`+0x168` of a machine's saved state); a hauler nobody has sat in has 0, so the autopilot
+sets 2 for each tick it drives one. The articulation: `[machine + 0x1780]` points to the steering, the angle now
+in rad at `+0x28`, turning toward `input+4 * steer_max` at the steer rate (also standing still);
+`steer_max_deg` is at `[machine + 0x1158] + 0x804`. The yaw the machine reports is the front body's: it swings by
+about half the articulation as the hauler steers, even standing.
+
 The vtables are in `__DATA_CONST` (no RTTI); `examples/autopilot` takes them off the machines at run time and puts
 its own step in slot `0x18`. The rig (format-2 machines) is vtable step `0x10014acb8`.
 

@@ -17,6 +17,7 @@
 // reads it.
 #include "macloader.h"
 #include "imgui.h"
+#include <ctype.h>
 #include <glob.h>
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -36,13 +37,17 @@
 #define IN_TRACK_L 0x30      // crawlers: each track -1..1
 #define IN_TRACK_R 0x34
 #define HAULER_PAYLOAD 0x13ac   // hauler: float, kg in the bed (the game's "hauler tip .. payload_kg" debug line)
+#define STEER_STATE 0x1780   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
+#define STEER_CFG 0x1158     // hauler: -> its settings, steer_max_deg at +0x804
+#define MODE 0xca4       // machine: byte 0..2, saved with the site; a hauler takes its steering only at 2 (0x100234fe8)
 #define SITE_HAULERS 0x10ca8    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
 
 #define DEC 2.0f             // m/s²: how hard it plans to slow down before a bend or a stop
 #define REV_MAX 2.5f         // m/s backing up
 #define ENTRY_MAX 80.0f      // m: a stick or machine farther than this from every network stick drives straight
 #define TURN_ROOM 10.0f      // m: beyond the network stick a machine turns on before it backs up to a job's stick
-#define NEAR_START 60.0f     // m: a machine this near the load stick when its job starts drives there; others are put
+#define TURN_R 10.0f         // m: the radius of a three-point turn's quarter round
+#define TURN_AHEAD 25.0f     // m: along the way short of a stick it backs straight into, it turns round
 #define CLEAR 8.0f           // m: another of the jobs' machines this close to a load stick has it taken
 #define POLE 2.2f            // m: a stick's height
 #define MAX_NETS 16
@@ -58,6 +63,7 @@ struct Net { char name[32]; float col[3]; };
 struct Node { float x, y, z; int net; };
 struct Link { int a, b; unsigned char g[2]; };   // g[0] a to b, g[1] b to a: 0 no, 1 forward, 2 backed up, 3 either
 struct Stick { float x, y, z; int set, back; };   // a job's stick; back: driven up to backing up
+enum { RUNNING, PAUSED, STOPPED };   // a job: paused, its machines stand and go on; stopped, they start at the load stick
 struct Job { char name[32]; float col[3]; int paused; float fill_t; Stick st[2]; };   // st[0] load, st[1] unload
 struct Way { float x, z; int rev; };              // a planned point; rev: the stretch to it is backed up
 enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING };
@@ -67,7 +73,8 @@ struct Drive {                                    // a machine working a job
     char kind[16];                                // its class: only one of that kind is taken for it
     Way path[MAX_PATH];
     int np, i, prv, wait, turn, full;             // path point approached and the one before; ticks at a stick
-    float px, pz, travel, ix, iz;                 // last position, throttle integral, sideways correction
+    float px, pz, travel, ix, iz, sx, sz, st;     // last position, throttle integral, sideways correction; a shunt's
+                                                  // start and seconds
     char status[96];
 };
 
@@ -98,8 +105,9 @@ static float dxz(float ax, float az, float bx, float bz) { return hypotf(ax - bx
 static void kind(uintptr_t m, char out[16]) {   // the machine's class name ("hauler")
     const char *s = (const char *)m + 8;
     int i = 0;
-    for (; i < 15 && s[i] > ' ' && s[i] < 127; i++) out[i] = s[i];
+    for (; i < 15 && (isalnum((unsigned char)s[i]) || s[i] == '_'); i++) out[i] = s[i];
     out[i] = 0;
+    if (i < 2) out[0] = 0;   // not a name (a machine without one keeps other bytes there)
 }
 
 static uintptr_t g_site;
@@ -141,6 +149,9 @@ static float ground(float x, float z, float fallback) {
     float y = g_site ? ml_ground(g_site, x, z) : NAN;
     return isfinite(y) ? y : fallback;
 }
+
+// Whether there is ground at x, z: off the map there is none (always, without a site).
+static bool on_map(float x, float z) { return !g_site || isfinite(ground(x, z, NAN)); }
 
 // ---- the site's networks and jobs: autopilot-<site>.txt ----
 
@@ -185,7 +196,7 @@ static int add_job(void) {
     memset(&j, 0, sizeof j);
     snprintf(j.name, sizeof j.name, "Haul %d", nj + 1);
     memcpy(j.col, PALETTE[(nj + 4) % 8], sizeof j.col);
-    j.paused = 1, j.fill_t = 20;
+    j.paused = STOPPED, j.fill_t = 20;
     return nj++;
 }
 
@@ -318,6 +329,16 @@ static int entry_node(float x, float z, float yaw) {
     return k;
 }
 
+// A hauler's articulation now and at full lock, in rad; 0 for other machines (not known).
+static float steer_now(uintptr_t m, float *max) {
+    *max = 0;
+    if (payload_t(m) < 0) return 0;
+    uintptr_t st = *(uintptr_t *)(m + STEER_STATE), cfg = *(uintptr_t *)(m + STEER_CFG);
+    if (!st || !cfg) return 0;
+    *max = *(float *)(cfg + 0x804) * (float)M_PI / 180;
+    return *(float *)(st + 0x28);
+}
+
 static void add_way(Drive &d, float x, float z, int rev) {
     if (d.np && dxz(x, z, d.path[d.np - 1].x, d.path[d.np - 1].z) < 0.5f) return;
     if (d.np < MAX_PATH) d.path[d.np++] = {x, z, rev};
@@ -366,13 +387,36 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick *from, const 
         float hx = last.x - prev.x, hz = last.z - prev.z, lh = hypotf(hx, hz);   // the way it comes
         if (lh > 0.1f) hx /= lh, hz /= lh;
         add_way(d, bx, bz, 0);
-        if (lh > 0.1f && hx * ux + hz * uz > -0.3f)   // the stick beside or behind: past it, then back in
+        if (lh > 0.1f && hx * ux + hz * uz > -0.3f) {   // the stick beside or behind: past it, then back in
             add_way(d, bx + hx * TURN_ROOM, bz + hz * TURN_ROOM, 0);
-        else add_way(d, bx + ux * TURN_ROOM, bz + uz * TURN_ROOM, 0);   // straight ahead: turn round short of it
-        add_way(d, bx, bz, 1);
+            add_way(d, bx, bz, 1);
+        } else {   // straight ahead: TURN_AHEAD short of it along the way, forward a quarter round off to the
+            // side, back onto the way and along it into the stick: it stands on the way's line (a K-turn)
+            Way back[MAX_PATH];
+            int nb = 0;
+            float px = to.x, pz = to.z, left = TURN_AHEAD;
+            while (d.np > 1) {
+                Way w = d.path[d.np - 1];
+                float seg = dxz(px, pz, w.x, w.z);
+                if (seg >= left) {   // the turn's point on this stretch
+                    px += (w.x - px) * left / seg, pz += (w.z - pz) * left / seg;
+                    break;
+                }
+                left -= seg, px = w.x, pz = w.z, back[nb++] = w, d.np--;
+            }
+            if (d.np == 1) px = d.path[0].x, pz = d.path[0].z;   // short of room: from where it starts
+            float fx = (nb ? back[nb - 1].x : to.x) - px, fz = (nb ? back[nb - 1].z : to.z) - pz, lf = hypotf(fx, fz);
+            if (lf < 0.1f) fx = -ux, fz = -uz, lf = 1;
+            fx /= lf, fz /= lf;
+            add_way(d, px, pz, 0);
+            float sx = fz, sz = -fx;   // the right; the left where only it has ground
+            if (!on_map(px + (fx + sx) * TURN_R * 1.5f, pz + (fz + sz) * TURN_R * 1.5f)) sx = -sx, sz = -sz;
+            add_way(d, px + (fx + sx) * TURN_R, pz + (fz + sz) * TURN_R, 0);
+            while (nb--) add_way(d, back[nb].x, back[nb].z, 1);
+        }
         add_way(d, to.x, to.z, 1);
     } else add_way(d, to.x, to.z, 0);
-    d.i = d.np > 1 ? 1 : 0, d.prv = 0, d.wait = 0, d.travel = 0, d.turn = 0, d.ix = d.iz = 0, d.px = x, d.pz = z;
+    d.i = d.np > 1 ? 1 : 0, d.prv = 0, d.wait = 0, d.travel = 0, d.turn = 0, d.st = 0, d.ix = d.iz = 0, d.px = x, d.pz = z;
     return 1;
 }
 
@@ -462,7 +506,10 @@ static void arrived(Drive &d) {
 static void drive(Drive &d, uint8_t *in) {
     const Job &j = jobs[d.job];
     Pose p = pose(d.m);
-    float x = (float)p.x, z = (float)p.z, y = ml_yaw(d.m), dt = (float)g_dt;
+    float lock, art = steer_now(d.m, &lock);
+    // the yaw is the front's: an articulated hauler swings it as it steers, even standing; half the articulation back
+    // is the line of the whole machine
+    float x = (float)p.x, z = (float)p.z, y = wrap(ml_yaw(d.m) + art / 2), dt = (float)g_dt;
     float v = dxz(x, z, d.px, d.pz) / dt;
     d.px = x, d.pz = z;
     float throttle = 0, steer = 0, brake = 1, lift = 0;
@@ -490,9 +537,10 @@ static void drive(Drive &d, uint8_t *in) {
             Way a = d.path[d.prv];
             float dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
             s = l2 > 1e-4f ? ((x - a.x) * dx + (z - a.z) * dz) / l2 : 1;
-            if ((s < 1 || ((last || change) && v > 0.6f)) && near > tol) break;
+            if ((s < 1 || (change && v > 0.6f) || (last && v > 0.6f && near > 6)) && near > tol) break;   // the last:
+            // level with it is there
             if (last) { arrived(d); break; }
-            if (change) d.ix = d.iz = 0, d.turn = 0;
+            if (change) d.ix = d.iz = 0, d.turn = 0, d.st = 0;
             d.prv = d.i++, s = 0;
         }
         const Stick &ls = j.st[0];
@@ -502,13 +550,14 @@ static void drive(Drive &d, uint8_t *in) {
             hold = 0;
             int rev = d.path[d.i].rev;
             float hy = rev ? wrap(y + (float)M_PI) : y;   // the way it moves
-            float look = 4 + 0.35f * v;
+            float look = (rev ? 5 : 4) + 0.35f * v;
             Way a = d.path[d.prv];
             float tx, tz, sc = clampf(s, 0, 1), cx = a.x + (d.path[d.i].x - a.x) * sc, cz = a.z + (d.path[d.i].z - a.z) * sc;
             float left = look;
             // A steady offset beside the path (the machine steers other than the gain assumes): aim that much further
             // out, slowly, and let it fade on straights.
             d.ix += (cx - x) * 0.3f * dt, d.iz += (cz - z) * 0.3f * dt;
+            if (rev) d.ix = d.iz = 0;   // backing it swings the machine off: none
             d.ix *= 1 - 0.1f * dt, d.iz *= 1 - 0.1f * dt;
             float il = hypotf(d.ix, d.iz);
             if (il > 3) d.ix *= 3 / il, d.iz *= 3 / il;
@@ -524,13 +573,18 @@ static void drive(Drive &d, uint8_t *in) {
             tx += d.ix, tz += d.iz;
             float dist = fmaxf(dxz(x, z, tx, tz), 1.0f);
             float err = wrap(atan2f(tx - x, tz - z) - hy);
-            if (!rev && fabsf(err) > 1.6f) {   // well off to the side or behind: one full turn, its way kept
-                if (!d.turn) d.turn = err > 0 ? 1 : -1;
-                steer = (float)-d.turn;
+            int shunt = 0;
+            // The point too far round to reach (and 2 m on since the last shunt): a few metres the other way on the
+            // other lock, which turns it the same way, then on again. A turn on the spot, not a wide circle.
+            if (d.turn || (fabsf(err) > (rev ? 1.3f : 1.6f) && (d.st == 0 || dxz(x, z, d.sx, d.sz) > 2))) {
+                if (!d.turn) d.turn = err > 0 ? 1 : -1, d.sx = x, d.sz = z, d.st = 0;
+                steer = (float)(rev ? -d.turn : d.turn), shunt = 1, d.st += dt;
+                if (fabsf(err) < (rev ? 0.4f : 0.6f) || dxz(x, z, d.sx, d.sz) > 5 || d.st > 10)
+                    d.turn = 0, d.sx = x, d.sz = z, d.st = 1e-3f;   // from here 2 m on before another
             } else {
                 d.turn = 0;
                 // pure pursuit: curvature 2 sin(err) / distance; backing up, the same steering turns the other way
-                steer = clampf((rev ? 1 : -1) * s_steer * 2 * sinf(err) / dist, -1, 1);
+                steer = clampf((rev ? 0.75f : -1) * s_steer * 2 * sinf(err) / dist, -1, 1);   // backing: gently
             }
             float want = rev ? REV_MAX : s_max_kmh / 3.6f;
             float ahead = dxz(x, z, d.path[d.i].x, d.path[d.i].z);
@@ -545,8 +599,10 @@ static void drive(Drive &d, uint8_t *in) {
             throttle = clampf(d.travel + 0.25f * (want - v), 0, 1);
             brake = clampf(0.4f * (v - want - 0.3f), 0, 1);
             if (brake > 0.3f) d.travel = 0, throttle = 0;
-            if (rev) throttle = -throttle;
-            snprintf(d.status, sizeof d.status, "%s %s  %.0f km/h", rev ? "backing to" : "to",
+            if (shunt) throttle = (v < 1.5f ? clampf(0.4f + 0.2f * d.st, 0, 1) : 0) * (rev ? 1 : -1), brake = 0;   // more
+            else if (rev) throttle = -throttle;                                                                    // standing
+            if (v < 1.0f && lock > 0 && fabsf(steer * lock - art) > 0.15f) throttle = 0, brake = 1, d.travel = 0;   // steer first
+            snprintf(d.status, sizeof d.status, "%s %s  %.0f km/h", shunt ? "shunting at" : rev ? "backing to" : "to",
                      d.phase == TO_LOAD ? "load" : "unload", v * 3.6f);
             static int tick;   // ponytail: a line every 2 s while the network driving is new; drop once it is proven
             if (tick++ % 120 == 0)
@@ -555,6 +611,7 @@ static void drive(Drive &d, uint8_t *in) {
                        rev ? " R" : "", tx, tz, err, steer, throttle, v);
         }
     } else if (!d.replan && (d.phase == TO_LOAD || d.phase == TO_UNLOAD)) arrived(d);   // planned where it stands
+    if (d.phase == TO_LOAD) lift = -1;   // the bed down, all the way
     float tl = clampf(throttle - steer, -1, 1), tr = clampf(throttle + steer, -1, 1), hb = hold ? 1.0f : 0.0f;
     memcpy(in + IN_THROTTLE, &throttle, 4);
     memcpy(in + IN_STEER, &steer, 4);
@@ -579,14 +636,22 @@ static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
             uint8_t in[IN_SIZE];
             memcpy(in, input, IN_SIZE);
             drive(drives[i], in);
-            return orig(m, ctx, in, dt);
+            uint8_t *mode = (uint8_t *)m + MODE, was = *mode;
+            *mode = 2;   // steering taken (docs: a hauler's steering)
+            uint64_t r = orig(m, ctx, in, dt);
+            if (*mode == 2) *mode = was;
+            return r;
         }
     return orig(m, ctx, input, dt);
 }
 
-static void hook_vtable(void **v) {
+static void hook_vtable(void **v, uintptr_t m) {
     for (int i = 0; i < g_nvt; i++) if (g_vts[i].vt == v) return;
     if (g_nvt == 64) return;
+    char k[16];
+    kind(m, k);   // ponytail: logged while the hauler's steering is looked into
+    ml_log("autopilot: %s: vtable 0x%lx, step 0x%lx", k, (unsigned long)((uintptr_t)v - ml_slide()),
+           (unsigned long)((uintptr_t)v[SLOT_STEP] - ml_slide()));
     mach_vm_address_t page = (uintptr_t)&v[SLOT_STEP] & ~(uintptr_t)0x3fff;
     if (mach_vm_protect(mach_task_self(), page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) {
         ml_log("autopilot: cannot write a vtable at %p", (void *)v);
@@ -608,14 +673,13 @@ static void work(Drive &d) {
     if (at < 0) {   // gone or not yet found: its place in the list, if a machine of its kind is there, else one of
         d.m = 0;    // its kind no other job drives. Never another kind of machine.
         auto ok = [&](uintptr_t c) {
-            if (!c || ml_is_walker(c) || (d.kind[0] && strcmp(kind_of(c), d.kind))) return false;
+            if (!c || ml_is_walker(c) || !d.kind[0] || strcmp(kind_of(c), d.kind)) return false;   // its own name only
             for (int k = 0; k < nd; k++) if (&drives[k] != &d && drives[k].m == c) return false;
             return true;
         };
         if (d.idx >= 0 && (size_t)d.idx < n && ok(b[d.idx])) d.m = b[d.idx];
-        for (size_t i = 0; !d.m && d.kind[0] && i < n; i++) if (ok(b[i])) d.m = b[i], d.idx = (int)i;
+        for (size_t i = 0; !d.m && i < n; i++) if (ok(b[i])) d.m = b[i], d.idx = (int)i;
         if (d.m) {
-            if (!d.kind[0]) snprintf(d.kind, sizeof d.kind, "%s", kind_of(d.m));
             ml_log("autopilot: %s: %s %d found", j.name, d.kind, d.idx);
             if (d.phase != SPAWN) d.replan = 1;
         }
@@ -623,7 +687,12 @@ static void work(Drive &d) {
     if (!d.m) { snprintf(d.status, sizeof d.status, "%s not found", d.kind[0] ? d.kind : "machine"); return; }
     if (d.m == g_cur) { snprintf(d.status, sizeof d.status, "you sit in it"); d.replan = 1; return; }
     if (!j.st[0].set || !j.st[1].set) { snprintf(d.status, sizeof d.status, "place the load and unload sticks"); return; }
-    if (j.paused) { snprintf(d.status, sizeof d.status, "paused"); d.replan = 1; return; }
+    if (j.paused) {
+        snprintf(d.status, sizeof d.status, "%s", j.paused == STOPPED ? "stopped" : "paused");
+        if (j.paused == STOPPED) d.phase = SPAWN;   // started again: put at the load stick
+        d.replan = 1;
+        return;
+    }
     Pose p = pose(d.m);
     float gy = ml_ground(g_site, (float)p.x, (float)p.z);
     if (d.phase != SPAWN && (!isfinite(gy) || p.y < gy - 5 || p.y < -100)) {   // fell off the map: put back
@@ -631,11 +700,6 @@ static void work(Drive &d) {
         d.phase = SPAWN, d.fell = 1, d.np = 0;
     }
     if (d.phase == SPAWN) {
-        if (!d.fell && dxz((float)p.x, (float)p.z, j.st[0].x, j.st[0].z) < NEAR_START) {   // near: drives there itself
-            d.phase = TO_LOAD, d.replan = 1;
-            ml_log("autopilot: %s: %s %d drives to the load stick", j.name, kind_of(d.m), d.idx);
-            return;
-        }
         if (taken(j.st[0], d)) { snprintf(d.status, sizeof d.status, "waiting: the load stick is taken"); return; }
         float yaw = stick_yaw(j.st[0], j.st[1]);
         if (ml_place(g_site, d.m, j.st[0].x, j.st[0].z, yaw)) { snprintf(d.status, sizeof d.status, "cannot be put there"); return; }
@@ -658,10 +722,13 @@ static void work(Drive &d) {
 // load or unload stick.
 static int g_net, g_sel = -1, g_place, g_job = -1;
 
+static int g_named;   // the site's name read since it changed: until then its machines are left alone
+
 static void switch_site(const char *name) {
     if (!strcmp(name, g_site_name)) return;
     snprintf(g_site_name, sizeof g_site_name, "%s", name);
     load();
+    g_ver++;   // the previews: planned again for these jobs
     g_sel = -1, g_place = 0, g_net = 0, g_job = -1;
     ml_log("autopilot: site %s, %d networks, %d sticks, %d jobs", g_site_name, nnet, nn, nj);
 }
@@ -682,12 +749,17 @@ static void poll_site(void) {
     while (fgets(line, sizeof line, log)) {
         if (!strchr(line, '\n') && feof(log)) break;   // a line still being written: read it next time
         pos = ftell(log);   // (a line longer than the buffer comes in pieces)
-        if (sscanf(line, "site '%63[^']' loaded", name) == 1) switch_site(name);
+        if (sscanf(line, "site '%63[^']' loaded", name) == 1) switch_site(name), g_named = 1;
     }
 }
 
 static void step(uintptr_t site) {
+    if (site != g_site) {   // another site: the jobs' machines are gone with the last one
+        for (int i = 0; i < nd; i++) drives[i].m = 0;
+        g_named = 0;
+    }
     g_site = site;
+    if (!g_named) poll_site();
     static char logged[64];
     if (g_site_name[0] && strcmp(logged, g_site_name)) {   // the site's machines, to read the jobs' lines by
         size_t n;
@@ -702,9 +774,9 @@ static void step(uintptr_t site) {
     if (poll++ % 60 == 0) poll_site();
     size_t n;
     uintptr_t *b = ml_machines(site, &n);
-    for (size_t i = 0; i < n; i++) if (b[i]) hook_vtable(*(void ***)b[i]);
+    for (size_t i = 0; i < n; i++) if (b[i]) hook_vtable(*(void ***)b[i], b[i]);
     g_cur = ml_controlled(site);
-    for (int i = 0; i < nd; i++) work(drives[i]);
+    for (int i = 0; g_named && i < nd; i++) work(drives[i]);
     // for the frame
     g_nmach = 0;
     for (size_t i = 0; i < n && g_nmach < 256; i++) {
@@ -1135,14 +1207,15 @@ static void lists(void) {
         ImGui::PushID(1000 + k);
         ImGui::ColorButton("##c", ImVec4(j.col[0], j.col[1], j.col[2], 1), ImGuiColorEditFlags_NoTooltip);
         ImGui::SameLine();
-        const char *st = j.paused ? tr("paused", "angehalten") : tr("no machine", "keine Maschine");
+        const char *st = j.paused == STOPPED ? tr("stopped", "gestoppt") : j.paused ? tr("paused", "pausiert") : tr("no machine", "keine Maschine");
         for (int i = 0; i < nd; i++)
             if (drives[i].job == k && !j.paused) st = drives[i].status;
         char label[160];
         snprintf(label, sizeof label, "%s:  %s", j.name, st);
         if (ImGui::Selectable(label, false, 0, ImVec2(300, 0))) g_view = 2, g_job = k, g_place = 0;
         ImGui::SameLine();
-        if (ImGui::SmallButton(j.paused ? tr("Start", "Start") : tr("Pause", "Pause"))) j.paused = !j.paused, save();
+        if (ImGui::SmallButton(j.paused == RUNNING ? tr("Pause", "Pause") : j.paused == PAUSED ? tr("Go on", "Weiter") : tr("Start", "Start")))
+            j.paused = j.paused == RUNNING ? PAUSED : RUNNING, save();
         ImGui::PopID();
     }
     if (ImGui::Button(tr("+ Haul material", "+ Material fahren"))) {
@@ -1225,7 +1298,12 @@ static void job_view(void) {
     ImGui::SameLine();
     if (ImGui::ColorEdit3("##col", j.col, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel)) save();
     ImGui::SameLine();
-    if (ImGui::Button(j.paused ? tr("Start", "Start") : tr("Pause", "Pause"))) j.paused = !j.paused, save();
+    if (ImGui::Button(j.paused == RUNNING ? tr("Pause", "Pause") : j.paused == PAUSED ? tr("Go on", "Weiter") : tr("Start", "Start")))
+        j.paused = j.paused == RUNNING ? PAUSED : RUNNING, save();
+    if (j.paused != STOPPED) {
+        ImGui::SameLine();
+        if (ImGui::Button(tr("Stop", "Stopp"))) j.paused = STOPPED, save();
+    }
     ImGui::SameLine();
     if (delete_button(j.name)) {
         del_job(g_job);
@@ -1428,9 +1506,18 @@ int main() {
     // the road's last stretch set to be backed up: no turn, backed on onto the stick
     links[3].g[0] = 2;
     assert(plan(d, 5, 0, 0, &load, unload) && d.np == 9 && d.path[7].rev && d.path[8].x == 6 && d.path[8].rev);
-    // a stick straight beyond the road's end: turned round 10 m short of the last road stick
+    // a stick straight beyond the road's end: 25 m short of it along the road a quarter round forward off to the right,
+    // then back onto the road and along it into the stick
     Stick end = {0, 0, 52, 1, 1};
-    assert(plan(d, 5, 0, 0, &load, end) && d.path[d.np - 3].z == 30 && d.path[d.np - 1].z == 52);
+    links[3].g[0] = links[2].g[0] = 1;   // the road's end forward only: else it backs up it and needs no turn
+    assert(plan(d, 5, 0, 0, &load, end));
+    assert(d.path[d.np - 5].z == 27 && !d.path[d.np - 5].rev);
+    assert(d.path[d.np - 4].x == 10 && d.path[d.np - 4].z == 37 && !d.path[d.np - 4].rev);
+    assert(d.path[d.np - 3].z == 30 && d.path[d.np - 3].rev && d.path[d.np - 2].z == 40 && d.path[d.np - 2].rev);
+    assert(d.path[d.np - 1].z == 52 && d.path[d.np - 1].rev);
+    // far beyond the road's end: the turn 25 m short of it
+    Stick far_end = {0, 0, 80, 1, 1};
+    assert(plan(d, 5, 0, 0, &load, far_end) && d.path[d.np - 3].z == 55 && d.path[d.np - 2].z == 65);
     links[3].g[0] = 1;
     // the load stick faces away from the road when driven onto forward
     assert(fabsf(stick_yaw(load, unload) - (float)M_PI / 2) < 1e-3f);
