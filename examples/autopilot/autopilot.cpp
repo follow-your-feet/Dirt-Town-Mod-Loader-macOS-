@@ -63,7 +63,8 @@ struct Way { float x, z; int rev; };              // a planned point; rev: the s
 enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING };
 struct Drive {                                    // a machine working a job
     uintptr_t m;
-    int idx, job, phase, go, replan;              // idx: its place in the site's machines, to find it again
+    int idx, job, phase, go, replan, fell;        // idx: its place in the site's machines, to find it again
+    char kind[16];                                // its class: only one of that kind is taken for it
     Way path[MAX_PATH];
     int np, i, prv, wait, turn, full;             // path point approached and the one before; ticks at a stick
     float px, pz, travel, ix, iz;                 // last position, throttle integral, sideways correction
@@ -102,6 +103,15 @@ static void kind(uintptr_t m, char out[16]) {   // the machine's class name ("ha
 }
 
 static uintptr_t g_site;
+
+// What the frame shows, taken in the site's step: the frame never touches the game's objects, which may be gone by
+// then (leaving a site frees its machines before the next frame).
+#define AIM 0x9a0       // site: double x, y, z, the ground point the player aims at (docs, "The aim")
+#define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
+struct Mach { uintptr_t m; char kind[16]; };   // m only compared, never read, in the frame
+static Mach g_mach[256];
+static int g_nmach, g_foot, g_aim_ok;   // g_foot: the player walks
+static float g_aim[3];
 
 static const char *kind_of(uintptr_t m) {
     static char c[16];
@@ -155,7 +165,9 @@ static void save(void) {
         fprintf(f, " %s\n", j.name);
     }
     // ponytail: a machine is found again by its place in the site's machines; by more if that turns out to move
-    for (int i = 0; i < nd; i++) fprintf(f, "m %d %d\n", drives[i].job, drives[i].m ? machine_index(drives[i].m) : drives[i].idx);
+    for (int i = 0; i < nd; i++)
+        fprintf(f, "m %d %d %s\n", drives[i].job, drives[i].m ? machine_index(drives[i].m) : drives[i].idx,
+                drives[i].kind[0] ? drives[i].kind : "-");
     fclose(f);
 }
 
@@ -211,6 +223,7 @@ static void load(void) {
         else if (nd < MAX_DRIVES && sscanf(line, "m %d %d", &a, &b) == 2 && a >= 0 && a < nj && b >= 0) {
             memset(&drives[nd], 0, sizeof drives[nd]);
             drives[nd].job = a, drives[nd].idx = b, drives[nd].replan = 1;
+            if (sscanf(line, "m %*d %*d %15s", drives[nd].kind) != 1 || !strcmp(drives[nd].kind, "-")) drives[nd].kind[0] = 0;
             nd++;
         }
     }
@@ -374,6 +387,7 @@ static float stick_yaw(const Stick &s, const Stick &other) {
 
 // A job's two ways as a machine on it drives them: load to unload and back. 0 each where the networks do not join.
 static Way g_prev[MAX_JOBS][2][MAX_PATH];
+static float g_prev_y[MAX_JOBS][2][MAX_PATH];   // the ground's height at each point
 static int g_nprev[MAX_JOBS][2], g_prev_ver = -1;
 
 static void preview(void) {
@@ -387,6 +401,7 @@ static void preview(void) {
             if (!from.set || !to.set) continue;
             if (plan(d, from.x, from.z, stick_yaw(from, to), &from, to)) {
                 memcpy(g_prev[j][k], d.path, sizeof(Way) * d.np);
+                for (int q = 0; q < d.np; q++) g_prev_y[j][k][q] = ground(d.path[q].x, d.path[q].z, from.y);
                 g_nprev[j][k] = d.np;
             }
         }
@@ -590,15 +605,33 @@ static void work(Drive &d) {
     size_t n;
     uintptr_t *b = ml_machines(g_site, &n);
     int at = d.m ? machine_index(d.m) : -1;
-    if (at < 0) d.m = d.idx >= 0 && (size_t)d.idx < n && b[d.idx] && !ml_is_walker(b[d.idx]) ? b[d.idx] : 0;
-    else d.idx = at;
-    if (!d.m) { snprintf(d.status, sizeof d.status, "machine not found"); return; }
+    if (at < 0) {   // gone or not yet found: its place in the list, if a machine of its kind is there, else one of
+        d.m = 0;    // its kind no other job drives. Never another kind of machine.
+        auto ok = [&](uintptr_t c) {
+            if (!c || ml_is_walker(c) || (d.kind[0] && strcmp(kind_of(c), d.kind))) return false;
+            for (int k = 0; k < nd; k++) if (&drives[k] != &d && drives[k].m == c) return false;
+            return true;
+        };
+        if (d.idx >= 0 && (size_t)d.idx < n && ok(b[d.idx])) d.m = b[d.idx];
+        for (size_t i = 0; !d.m && d.kind[0] && i < n; i++) if (ok(b[i])) d.m = b[i], d.idx = (int)i;
+        if (d.m) {
+            if (!d.kind[0]) snprintf(d.kind, sizeof d.kind, "%s", kind_of(d.m));
+            ml_log("autopilot: %s: %s %d found", j.name, d.kind, d.idx);
+            if (d.phase != SPAWN) d.replan = 1;
+        }
+    } else d.idx = at;
+    if (!d.m) { snprintf(d.status, sizeof d.status, "%s not found", d.kind[0] ? d.kind : "machine"); return; }
     if (d.m == g_cur) { snprintf(d.status, sizeof d.status, "you sit in it"); d.replan = 1; return; }
     if (!j.st[0].set || !j.st[1].set) { snprintf(d.status, sizeof d.status, "place the load and unload sticks"); return; }
     if (j.paused) { snprintf(d.status, sizeof d.status, "paused"); d.replan = 1; return; }
+    Pose p = pose(d.m);
+    float gy = ml_ground(g_site, (float)p.x, (float)p.z);
+    if (d.phase != SPAWN && (!isfinite(gy) || p.y < gy - 5 || p.y < -100)) {   // fell off the map: put back
+        ml_log("autopilot: %s: %s %d off the ground at %.0f %.0f %.0f, put back", j.name, d.kind, d.idx, p.x, p.y, p.z);
+        d.phase = SPAWN, d.fell = 1, d.np = 0;
+    }
     if (d.phase == SPAWN) {
-        Pose p = pose(d.m);
-        if (dxz((float)p.x, (float)p.z, j.st[0].x, j.st[0].z) < NEAR_START) {   // near: drives there itself
+        if (!d.fell && dxz((float)p.x, (float)p.z, j.st[0].x, j.st[0].z) < NEAR_START) {   // near: drives there itself
             d.phase = TO_LOAD, d.replan = 1;
             ml_log("autopilot: %s: %s %d drives to the load stick", j.name, kind_of(d.m), d.idx);
             return;
@@ -608,7 +641,7 @@ static void work(Drive &d) {
         if (ml_place(g_site, d.m, j.st[0].x, j.st[0].z, yaw)) { snprintf(d.status, sizeof d.status, "cannot be put there"); return; }
         ml_log("autopilot: %s: %s %d put at the load stick, yaw %.2f asked, %.2f got, hauler %s", j.name, kind_of(d.m),
                d.idx, yaw, ml_yaw(d.m), payload_t(d.m) >= 0 ? "yes" : "no");
-        d.phase = LOADING, d.full = 0, d.go = 0, d.replan = 0;
+        d.phase = LOADING, d.full = 0, d.go = 0, d.replan = 0, d.fell = 0;
     } else if (d.replan && (d.phase == TO_LOAD || d.phase == TO_UNLOAD)) {
         static int wait;
         if (wait-- > 0) return;
@@ -672,6 +705,32 @@ static void step(uintptr_t site) {
     for (size_t i = 0; i < n; i++) if (b[i]) hook_vtable(*(void ***)b[i]);
     g_cur = ml_controlled(site);
     for (int i = 0; i < nd; i++) work(drives[i]);
+    // for the frame
+    g_nmach = 0;
+    for (size_t i = 0; i < n && g_nmach < 256; i++) {
+        g_mach[g_nmach].m = b[i];
+        if (b[i]) kind(b[i], g_mach[g_nmach].kind);
+        else g_mach[g_nmach].kind[0] = 0;
+        g_nmach++;
+    }
+    g_foot = g_cur && ml_is_walker(g_cur);
+    g_aim_ok = 0;
+    if (g_foot) {   // where the player aims, on the ground: the game's aim, or 2 m ahead of them when it is stale
+        double p[3], *a = (double *)(site + AIM);
+        ml_pose(g_cur, p);
+        float x = (float)a[0], z = (float)a[2];
+        if (!(hypotf(x - (float)p[0], z - (float)p[2]) <= AIM_MAX)) {
+            float yaw = ml_yaw(g_cur);
+            x = (float)p[0] + 2 * sinf(yaw), z = (float)p[2] + 2 * cosf(yaw);
+        }
+        g_aim[0] = x, g_aim[2] = z, g_aim[1] = ground(x, z, (float)p[1]), g_aim_ok = 1;
+    }
+    static int k;   // the sticks' heights, a few a step
+    for (int q = 0; q < 64 && nn; q++, k++) nodes[k % nn].y = ground(nodes[k % nn].x, nodes[k % nn].z, nodes[k % nn].y);
+    for (int j = 0; j < nj; j++)
+        for (int w = 0; w < 2; w++)
+            if (jobs[j].st[w].set) jobs[j].st[w].y = ground(jobs[j].st[w].x, jobs[j].st[w].z, jobs[j].st[w].y);
+    preview();
 }
 
 static void load_settings(void) {
@@ -706,15 +765,13 @@ static void load_settings(void) {
 #include <objc/runtime.h>
 
 extern "C" int CGCursorIsVisible(void);   // CoreGraphics, deprecated but there: hidden while the game has the mouse
-#define AIM 0x9a0       // site: double x, y, z, the ground point the player aims at (docs, "The aim")
-#define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
 #define HOVER 1.2f      // m: a stick this near the aim is the one aimed at; a stretch within 1 m
 #define HOLD 0.6f       // s: F held this long removes
 #define KEY_F 3         // macOS key codes
 #define KEY_TAB 48
 
 static int g_on, g_show = 1, g_view;   // g_on: in hand; g_view: 0 the lists, 1 network g_net, 2 job g_job
-static int g_foot, g_typing, g_ignore_1, g_free;   // g_free: Alt gave the window the mouse pointer   // g_ignore_1: frames the "1" ml_tool_away pressed is no tool taken up
+static int g_typing, g_ignore_1, g_free;   // g_free: Alt gave the window the mouse pointer   // g_ignore_1: frames the "1" ml_tool_away pressed is no tool taken up
 static volatile int g_click, g_tab, g_f_down;   // from the event monitor; it and the frame run on the main thread
 static double g_f_since;
 static int g_f_kind, g_f_k, g_f_done;  // what F went down on: 0 nothing, 1 a stick, 2 a stretch, 3 a job's stick
@@ -757,17 +814,9 @@ static bool screen(float x, float y, float z, ImVec2 &out) {
     return true;
 }
 
-// Where the player aims, on the ground: the game's aim, or 2 m ahead of them when it is stale.
 static bool aim(float out[3]) {
-    if (!g_site || !g_foot) return false;
-    double p[3], *a = (double *)(g_site + AIM);
-    ml_pose(g_cur, p);
-    float x = (float)a[0], z = (float)a[2];
-    if (!(hypotf(x - (float)p[0], z - (float)p[2]) <= AIM_MAX)) {
-        float yaw = ml_yaw(g_cur);
-        x = (float)p[0] + 2 * sinf(yaw), z = (float)p[2] + 2 * cosf(yaw);
-    }
-    out[0] = x, out[2] = z, out[1] = ground(x, z, (float)p[1]);
+    if (!g_aim_ok) return false;
+    memcpy(out, g_aim, sizeof g_aim);
     return true;
 }
 
@@ -910,7 +959,6 @@ static void arrow(ImDrawList *dl, ImVec2 a, ImVec2 b, float t, ImU32 c, bool bac
 
 static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi) {
     ImVec2 a, b;
-    for (int i = 0; i < nn; i++) nodes[i].y = ground(nodes[i].x, nodes[i].z, nodes[i].y);
     // the stretches on the ground; arrows where one is not driven forward both ways: one per way it is driven
     for (int i = 0; i < nl; i++) {
         const Link &l = links[i];
@@ -942,11 +990,14 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
                     for (int t = 0; t < parts; t += r.rev ? 2 : 1) {
                         float f0 = (float)t / parts, f1 = (float)(t + 1) / parts;
                         float x0 = p.x + dx * f0 + ox, z0 = p.z + dz * f0 + oz, x1 = p.x + dx * f1 + ox, z1 = p.z + dz * f1 + oz;
-                        if (screen(x0, ground(x0, z0, 0) + 0.35f, z0, a) && screen(x1, ground(x1, z1, 0) + 0.35f, z1, b))
+                        float py = g_prev_y[j][k][q - 1], ry = g_prev_y[j][k][q];
+                        float y0 = py + (ry - py) * f0 + 0.35f, y1 = py + (ry - py) * f1 + 0.35f;
+                        if (screen(x0, y0, z0, a) && screen(x1, y1, z1, b))
                             dl->AddLine(a, b, c, r.rev ? 3 : 2);
                     }
                     float mx = p.x + dx * 0.45f + ox, mz = p.z + dz * 0.45f + oz, nx = p.x + dx * 0.55f + ox, nz = p.z + dz * 0.55f + oz;
-                    if (screen(mx, ground(mx, mz, 0) + 0.35f, mz, a) && screen(nx, ground(nx, nz, 0) + 0.35f, nz, b))
+                    float my = (g_prev_y[j][k][q - 1] + g_prev_y[j][k][q]) / 2 + 0.35f;
+                    if (screen(mx, my, mz, a) && screen(nx, my, nz, b))
                         arrow(dl, a, b, 0.5f, col(jobs[j].col, 1), r.rev);
                 }
     for (int i = 0; i < nn; i++) {
@@ -962,7 +1013,6 @@ static void draw(ImDrawList *dl, const float at[3], bool have_at, int hk, int hi
         for (int s = 0; s < 2; s++) {
             Stick &st = jobs[i].st[s];
             if (!st.set) continue;
-            st.y = ground(st.x, st.z, st.y);
             if (!stake(dl, st.x, st.y, st.z, jobs[i].col, true, 1, &b)) continue;
             char t[64];
             snprintf(t, sizeof t, "%s %s%s", jobs[i].name, s ? tr("UNLOAD", "ABLADEN") : tr("LOAD", "LADEN"),
@@ -1049,12 +1099,6 @@ static void hints(int hk, int hi) {
 
 // ---- the window: the lists, or one network or job ----
 
-static void machine_label(uintptr_t m, int idx, char *out, size_t n) {
-    char k[16];
-    kind(m, k);
-    snprintf(out, n, "%s %d", k, idx);
-}
-
 static bool delete_button(const char *what) {   // with its question; true once asked and answered yes
     bool yes = false;
     if (ImGui::Button(tr("Delete", "Löschen"))) ImGui::OpenPopup("delete");
@@ -1128,13 +1172,13 @@ static void net_view(void) {
     }
     ImGui::SeparatorText(tr("Driving directions", "Fahrtrichtungen"));
     if (g_sel < 0 || g_sel >= nn || nodes[g_sel].net != g_net) {
-        ImGui::PushTextWrapPos(420);
-        ImGui::TextDisabled("%s", tr("Aim at a stick and press F: here each stretch to its neighbours is set to be driven "
-                                     "forward only, backing up only, either, or not at all, each way.",
-                                     "Auf einen Pflock zielen und F drücken: hier wird für jede Strecke zu seinen Nachbarn "
-                                     "eingestellt, wie sie gefahren wird: nur vorwärts, nur rückwärts, beides oder gar "
-                                     "nicht, je Richtung."));
-        ImGui::PopTextWrapPos();
+        // ponytail: lines broken by hand; Dear ImGui's wrap breaks words at umlauts in the game's font
+        ImGui::TextDisabled("%s", tr("Aim at a stick and press F: here each stretch to\n"
+                                     "its neighbours is set to forward only, backing up\n"
+                                     "only, either, or not driven, each way.",
+                                     "Auf einen Pflock zielen und F dr\xc3\xbc" "cken: hier wird jede\n"
+                                     "Strecke zu seinen Nachbarn eingestellt, je Richtung:\n"
+                                     "nur vorw\xc3\xa4rts, nur r\xc3\xbc" "ckw\xc3\xa4rts, beides oder gesperrt."));
     } else {
         const char *gears[] = {tr("not driven", "gesperrt"), tr("forward only", "nur vorwärts"),
                                tr("backing up only", "nur rückwärts"), tr("either", "beides")};
@@ -1159,15 +1203,16 @@ static void net_view(void) {
         if (!rows) ImGui::TextDisabled("%s %d %s", tr("Stick", "Pflock"), me, tr("has no stretches yet", "hat noch keine Strecken"));
     }
     ImGui::Separator();
-    ImGui::PushTextWrapPos(420);
-    ImGui::TextDisabled("%s", tr("Aim and left click: a stick, joined to the selected one; on a stick: select it, or join it. "
-                                 "Shift and click: the selected stick moves there. F on a stick: its settings here; F held "
-                                 "on a stick or stretch: remove it. Tab: the next network.",
-                                 "Zielen und Linksklick: ein Pflock, verbunden mit dem gewählten; auf einem Pflock: ihn "
-                                 "wählen oder verbinden. Shift und Klick: der gewählte Pflock kommt dorthin. F auf einem "
-                                 "Pflock: seine Einstellungen hier; F gehalten auf Pflock oder Strecke: entfernen. Tab: "
-                                 "nächstes Netz."));
-    ImGui::PopTextWrapPos();
+    ImGui::TextDisabled("%s", tr("Left click: a stick, joined to the selected one;\n"
+                                 "on a stick: select it, or join it.\n"
+                                 "Shift and click: the selected stick moves there.\n"
+                                 "F on a stick: its settings. F held: remove it.\n"
+                                 "Tab: the next network.",
+                                 "Linksklick: ein Pflock, verbunden mit dem gew\xc3\xa4hlten;\n"
+                                 "auf einem Pflock: ihn w\xc3\xa4hlen oder verbinden.\n"
+                                 "Shift und Klick: der gew\xc3\xa4hlte Pflock kommt dorthin.\n"
+                                 "F auf einem Pflock: seine Einstellungen. F halten: entfernen.\n"
+                                 "Tab: n\xc3\xa4" "chstes Netz."));
 }
 
 static void job_view(void) {
@@ -1219,15 +1264,14 @@ static void job_view(void) {
     if (ImGui::IsItemDeactivatedAfterEdit()) save();
     // ponytail: tonnes only; the game's bed has no capacity figure (its load lies at repose over the bed's shape)
     ImGui::SeparatorText(tr("Machines", "Maschinen"));
-    size_t n;
-    uintptr_t *b = g_site ? ml_machines(g_site, &n) : 0;
-    for (size_t i = 0; b && i < n; i++) {
-        if (!b[i] || ml_is_walker(b[i])) continue;
+    for (int i = 0; i < g_nmach; i++) {
+        const Mach &mc = g_mach[i];
+        if (!mc.m || !strncmp(mc.kind, "walker", 6)) continue;
         int mine = -1, other = -1;
         for (int k = 0; k < nd; k++)
-            if (drives[k].m == b[i]) (drives[k].job == g_job ? mine : other) = k;
+            if (drives[k].m == mc.m) (drives[k].job == g_job ? mine : other) = k;
         char label[64];
-        machine_label(b[i], (int)i, label, sizeof label);
+        snprintf(label, sizeof label, "%s %d", mc.kind[0] ? mc.kind : "machine", i);
         if (other >= 0) snprintf(label + strlen(label), sizeof label - strlen(label), " (%s)", jobs[drives[other].job].name);
         bool on = mine >= 0;
         ImGui::PushID((int)i);
@@ -1236,7 +1280,8 @@ static void job_view(void) {
             else if (other >= 0) drives[other].job = g_job, drives[other].phase = SPAWN, drives[other].np = 0;
             else if (nd < MAX_DRIVES) {
                 memset(&drives[nd], 0, sizeof drives[nd]);
-                drives[nd].m = b[i], drives[nd].idx = (int)i, drives[nd].job = g_job;
+                drives[nd].m = mc.m, drives[nd].idx = i, drives[nd].job = g_job;
+                snprintf(drives[nd].kind, sizeof drives[nd].kind, "%s", mc.kind);
                 nd++;
             }
             save();
@@ -1291,7 +1336,6 @@ static void frame(void) {
         g_icon = ml_icon(p);
     }
     ImGuiIO &io = ImGui::GetIO();
-    g_foot = g_cur && ml_is_walker(g_cur);
     g_typing = ImGui::IsAnyItemActive();
     // 0 takes the tool up (puts it away again); on foot any other tool's key puts it away. Not while the game's own
     // text field has the keys. In a machine 1 to 9 are its gears: there only 0 counts.
@@ -1311,7 +1355,6 @@ static void frame(void) {
         MlBelt b;
         if (ml_belt(&b)) ml_belt_slot("0", g_icon, g_on);
     }
-    preview();
     float at[3] = {0, 0, 0};
     int hk = 0, hi = -1;
     bool have = g_on && aim(at);
