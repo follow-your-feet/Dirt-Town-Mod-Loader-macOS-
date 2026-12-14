@@ -642,13 +642,41 @@ static bool pick(ImVec2 mouse, float out[3]) {
     return false;
 }
 
-static void pole(ImDrawList *dl, float x, float y, float z, ImU32 c, ImU32 stripe, float thick) {
-    ImVec2 a, b;
-    const int n = stripe ? 6 : 1;
-    for (int i = 0; i < n; i++)
-        if (screen(x, y + POLE * i / n, z, a) && screen(x, y + POLE * (i + 1) / n, z, b))
-            dl->AddLine(a, b, stripe && i % 2 ? stripe : c, thick);
-    if (!stripe && screen(x, y + POLE, z, b)) dl->AddCircleFilled(b, 5, c);
+static ImU32 shade(const float c[3], float f, float a) {
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(fminf(c[0] * f, 1), fminf(c[1] * f, 1), fminf(c[2] * f, 1), a));
+}
+
+// A stake as a grade stick stands: 7 cm of wood POLE tall, sized by the camera's perspective, lit from the left, its
+// shadow on the ground, marking tape in its colour round the top with a tail of it. Striped (a job's stick): bands
+// of the colour and white all the way up. ponytail: drawn over the picture, so a hill does not hide it; in the world
+// would mean the game's renderer. Returns its half width on screen, 0 when it is not in view.
+static float stake(ImDrawList *dl, float x, float y, float z, const float c[3], bool striped, float a, ImVec2 *base,
+                   ImVec2 *top) {
+    static const float WOOD[3] = {0.80f, 0.64f, 0.43f}, WHITE[3] = {0.96f, 0.96f, 0.94f};
+    ImVec2 b0, t0;
+    if (!screen(x, y, z, b0) || !screen(x, y + POLE, z, t0)) return 0;
+    float h = fmaxf(hypotf(t0.x - b0.x, t0.y - b0.y), 1);
+    float w = clampf(h / POLE * 0.035f, 1.2f, 12);
+    ImVec2 u((t0.x - b0.x) / h, (t0.y - b0.y) / h), ax(-u.y * w, u.x * w);   // up the stake; across it, half its width
+    auto at = [&](float t) { return ImVec2(b0.x + (t0.x - b0.x) * t, b0.y + (t0.y - b0.y) * t); };
+    dl->AddEllipseFilled(b0, ImVec2(w * 3, w * 1.1f), IM_COL32(0, 0, 0, (int)(80 * a)));
+    const int bands = striped ? 8 : 1;
+    for (int i = 0; i < bands + 1; i++) {   // the wood (or the stripes), then the tape round the top
+        float t0_ = striped ? (float)i / bands : i ? 0.78f : 0, t1 = striped ? (float)(i + 1) / bands : i ? 0.94f : 1;
+        if (striped && i == bands) break;
+        const float *k = striped ? (i % 2 ? WHITE : c) : i ? c : WOOD;
+        ImVec2 p0 = at(t0_), p1 = at(t1);
+        dl->AddQuadFilled(ImVec2(p0.x - ax.x, p0.y - ax.y), p0, p1, ImVec2(p1.x - ax.x, p1.y - ax.y), shade(k, 1.12f, a));
+        dl->AddQuadFilled(p0, ImVec2(p0.x + ax.x, p0.y + ax.y), ImVec2(p1.x + ax.x, p1.y + ax.y), p1, shade(k, 0.72f, a));
+    }
+    ImVec2 r0 = at(0.92f), r1 = at(0.82f), side(ax.x / w, ax.y / w);   // the tape's tail, blown to the side
+    ImVec2 tip(r1.x + ax.x + side.x * w * 5 - u.x * w * 2, r1.y + ax.y + side.y * w * 5 - u.y * w * 2);
+    dl->AddTriangleFilled(ImVec2(r0.x + ax.x, r0.y + ax.y), ImVec2(r1.x + ax.x, r1.y + ax.y), tip, shade(c, 0.95f, a));
+    dl->AddQuad(ImVec2(b0.x - ax.x, b0.y - ax.y), ImVec2(b0.x + ax.x, b0.y + ax.y), ImVec2(t0.x + ax.x, t0.y + ax.y),
+                ImVec2(t0.x - ax.x, t0.y - ax.y), IM_COL32(35, 28, 20, (int)(150 * a)), 1);
+    if (base) *base = b0;
+    if (top) *top = t0;
+    return w;
 }
 
 static float seg_dist2(ImVec2 p, ImVec2 a, ImVec2 b) {
@@ -681,20 +709,20 @@ static void draw(ImDrawList *dl, int *hover_kind, int *hover_k) {
         float dx = m.x - mouse.x, dy = m.y - mouse.y;
         if (g_tool == 1 && na.net == g_net && dx * dx + dy * dy < best) best = dx * dx + dy * dy, *hover_kind = 2, *hover_k = i;
     }
-    best = 18 * 18;   // a stick before a stretch
+    float best_stick = 1e9f;   // a stick before a stretch: within 14 px of it (more for a near, wide one)
     for (int i = 0; i < nn; i++) {
         const Node &n = nodes[i];
-        pole(dl, n.x, n.y, n.z, col(nets[n.net].col, 1), 0, 3);
-        if (g_tool != 1 || n.net != g_net || !screen(n.x, n.y, n.z, a) || !screen(n.x, n.y + POLE, n.z, b)) continue;
-        float d2 = seg_dist2(mouse, a, b);
-        if (d2 < best) best = d2, *hover_kind = 1, *hover_k = i;
+        float w = stake(dl, n.x, n.y, n.z, nets[n.net].col, false, 1, &a, &b);
+        if (!w || g_tool != 1 || n.net != g_net) continue;
+        float d2 = seg_dist2(mouse, a, b), r = w + 14;
+        if (d2 < r * r && d2 < best_stick) best_stick = d2, *hover_kind = 1, *hover_k = i;
     }
     for (int i = 0; i < nj; i++)
         for (int s = 0; s < 2; s++) {
             Stick &st = jobs[i].st[s];
             if (!st.set) continue;
             st.y = ground(st.x, st.z, st.y);
-            pole(dl, st.x, st.y, st.z, col(jobs[i].col, 1), IM_COL32(245, 245, 240, 255), 5);
+            stake(dl, st.x, st.y, st.z, jobs[i].col, true, 1, 0, 0);
             if (screen(st.x, st.y + POLE, st.z, b)) {
                 char t[64];
                 snprintf(t, sizeof t, "%s %s%s", jobs[i].name, s ? "UNLOAD" : "LOAD", st.back ? " (backing up)" : "");
@@ -708,10 +736,12 @@ static void draw(ImDrawList *dl, int *hover_kind, int *hover_k) {
                 if (screen(p.x, ground(p.x, p.z, 0) + 0.5f, p.z, a) && screen(q.x, ground(q.x, q.z, 0) + 0.5f, q.z, b))
                     dl->AddLine(a, b, col(jobs[drives[i].job].col, q.rev ? 0.9f : 0.5f), q.rev ? 4 : 2);
             }
-    if (g_tool == 1 && g_sel >= 0 && g_sel < nn && screen(nodes[g_sel].x, nodes[g_sel].y + POLE, nodes[g_sel].z, b))
-        dl->AddCircle(b, 11, IM_COL32(255, 255, 255, 255), 0, 3);
-    if (*hover_kind == 1 && screen(nodes[*hover_k].x, nodes[*hover_k].y + POLE, nodes[*hover_k].z, b))
-        dl->AddCircle(b, 9, IM_COL32(255, 255, 255, 160), 0, 2);
+    if (g_tool == 1 && g_sel >= 0 && g_sel < nn && screen(nodes[g_sel].x, nodes[g_sel].y + POLE * 0.5f, nodes[g_sel].z, b) &&
+        screen(nodes[g_sel].x, nodes[g_sel].y, nodes[g_sel].z, a))
+        dl->AddCircle(b, fabsf(b.y - a.y) + 8, IM_COL32(255, 255, 255, 230), 0, 3);   // the selected stick ringed
+    if (*hover_kind == 1 && screen(nodes[*hover_k].x, nodes[*hover_k].y + POLE * 0.5f, nodes[*hover_k].z, b) &&
+        screen(nodes[*hover_k].x, nodes[*hover_k].y, nodes[*hover_k].z, a))
+        dl->AddCircle(b, fabsf(b.y - a.y) + 4, IM_COL32(255, 255, 255, 140), 0, 2);
     if (*hover_kind == 2) {
         const Node &na = nodes[links[*hover_k].a], &nb = nodes[links[*hover_k].b];
         if (screen((na.x + nb.x) / 2, (na.y + nb.y) / 2 + 0.3f, (na.z + nb.z) / 2, b))
@@ -962,7 +992,7 @@ static void frame(void) {
         const float *c = g_tool == 1 ? nets[g_net].col : jobs[g_job_tool].col;
         bool moving = g_tool == 1 && io.KeyShift && g_sel >= 0;
         if (hover_kind == 0 || g_tool == 2)
-            pole(dl, at[0], at[1], at[2], col(c, 0.45f), g_tool == 2 ? IM_COL32(245, 245, 240, 115) : 0, g_tool == 2 ? 5 : 3);
+            stake(dl, at[0], at[1], at[2], c, g_tool == 2, 0.45f, 0, 0);
         ImVec2 a, b;
         if (g_tool == 1 && !moving && g_sel >= 0 && hover_kind == 0 && screen(nodes[g_sel].x, nodes[g_sel].y + 0.3f, nodes[g_sel].z, a) &&
             screen(at[0], at[1] + 0.3f, at[2], b))
