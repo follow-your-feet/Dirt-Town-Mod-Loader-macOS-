@@ -50,6 +50,9 @@
 #define EXC_JOINTS ML_GAME_VALUE(0x1284, 0x1804)       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
 #define EXC_HOUSE_FWD ML_GAME_VALUE(0x11e0, 0x1760)    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
 #define EXC_PIN ML_GAME_VALUE(0x1260, 0x17e0)          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
+#define EXC_HOUSE_UP 0x11d0     // excavator: float x, y, z, its house's up, world (the same): how far it leans
+#define EXC_LIP 0x1960          // excavator: double x, y, z, the bucket's cutting edge, world (the same: the bucket's
+                                // point at +0x1980 and its axis times [bucket] lip_z, spec +0x12fc)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
 #define IN_REACH 0x1c           // Which moves which, and which way, the autopilot finds out itself (dig(), D_CAL).
@@ -101,8 +104,10 @@ enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING, GRADING };
 enum { D_CAL, D_PICK, D_ABOVE, D_LOWER, D_DRAG, D_CURL, D_RAISE, D_WAIT, D_SWING, D_DUMP, D_DONE };
 struct Dig {
     int step, t, cal, moved, map[4];   // ticks in the step; map: input (slew, lift, reach, tilt) -> joint;
-    float sg[4], j0[4], x, z, cut, want[4], t0, r0, r1;   // the spot and the cut's height; t0: the hauler's t,
-                                                         // tipping; r0, r1: the cut's stroke, its radii
+    float sg[4], j0[4], x, z, want[4], t0, r0, r1, d1, up, dz, sr;   // the spot; t0: the
+    // hauler's t, tipping; r0, r1: the cut's stroke, its radii; d1: calibrating, how far the push moved its joint;
+    // up: how far it leant as the cut began; dz: the cut raised by, the ground too hard or the machine leaning; sr:
+    // the edge's radius half a second ago
 };
 // A dozer's grading: the push it works, as legs: each a line of points a metre apart, driven forward or backed up
 // (rev), the blade raised or (blade) its edge on bt there (NAN: on the ground, carrying what it has). Piles: where it
@@ -1145,7 +1150,13 @@ static void read_sticks(Job &j) {
 
 #define DIG_CELL 1.0f   // m: the area is dug in cells this wide
 #define DIG_TOL 0.1f    // m: a cell this near the level is done
-// The next spot to dig: of the area's cells within r0..r1 of x, z the one highest above its level, a little toward
+#define R_FOOT 3.0f     // m from the slew's middle: its tracks' ground; dug no deeper below it than 1:1 beyond this,
+                        // else the bank under it gives (ponytail: 45 deg for any soil)
+// The lowest a cut may go at x, z: the level, or the bank under the excavator at mx, mz.
+static float dig_floor(const Job &j, float x, float z, float mx, float mz) {
+    return fmaxf(level_at(j, x, z), ground(mx, mz, -1e9f) - (dxz(x, z, mx, mz) - R_FOOT));
+}
+// The next spot to dig: of the area's cells within r0..r1 of x, z (and above dig_floor) the one highest above its level, a little toward
 // bearing pref (the hauler). *left: the area's cells still above the level, in reach or not. 0 when none in reach.
 static int dig_spot(const Job &j, float x, float z, float r0, float r1, float pref, float *ox, float *oz, int *left) {
     float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f, best = -1e9f;
@@ -1157,11 +1168,11 @@ static int dig_spot(const Job &j, float x, float z, float r0, float r1, float pr
     for (float cz = floorf(z0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cz < z1; cz += DIG_CELL)
         for (float cx = floorf(x0 / DIG_CELL) * DIG_CELL + DIG_CELL / 2; cx < x1; cx += DIG_CELL) {
             if (!in_area(j, cx, cz)) continue;
-            float above = ground(cx, cz, NAN) - level_at(j, cx, cz);
+            float gy = ground(cx, cz, NAN), above = gy - level_at(j, cx, cz);
             if (!(above > DIG_TOL)) continue;
             ++*left;
             float r = dxz(cx, cz, x, z);
-            if (r < r0 || r > r1) continue;
+            if (r < r0 || r > r1 || !(gy - dig_floor(j, cx, cz, x, z) > DIG_TOL)) continue;
             float score = above - 0.05f * fabsf(wrap(atan2f(cx - x, cz - z) - pref));
             if (score > best) best = score, *ox = cx, *oz = cz, found = 1;
         }
@@ -1216,8 +1227,9 @@ static int hauler_at(int k, float bed[3], float *t) {
 #define R_MIN 4.5f      // m from the slew's middle: the spots it digs, and where a hauler's bed may be
 #define R_DRAG 4.0f     // m: dragged in no nearer than this (the stick folds no further down there)
 #define R_MAX 8.0f
-#define PIN_UP 1.1f     // m: the bucket's pin above its teeth as it cuts ([bucket] lip_z 1.72, the bucket about 50 deg)
-#define CUT 0.35f       // m: how deep one pass cuts
+#define PIN_UP 1.1f     // m: the bucket's pin above its edge, when the game's edge reads wrong
+#define CUT 0.35f       // m: how deep one pass cuts below the ground under the edge
+#define LEAN 0.05f      // rad: leaning this much further than as it began, the cut is raised; twice that, given up
 #define OVER 2.0f       // m: the pin above the ground, swinging over it
 #define OVER_BED 3.2f   // m: the pin above the bed's rail, swinging over it and tipping (the bucket hangs ~1.7 m below)
 static const float B_DIG = 0.0f, B_DRAG = 0.9f, B_CURL = 1.9f, B_DUMP = -0.6f;   // bucket joint, rad (ponytail: as
@@ -1240,6 +1252,13 @@ static void dig(Drive &d, uint8_t *in) {
     float pr = dxz((float)pin[0], (float)pin[2], (float)p.x, (float)p.z), py = (float)pin[1];
     bool fb = isfinite(pr) && isfinite(py) && pr > 1 && pr < 15 && fabsf(py - (float)p.y) < 15;
     float pb = fb ? atan2f((float)pin[0] - (float)p.x, (float)pin[2] - (float)p.z) : house;
+    // the bucket's edge, as the game has it (else under the pin), and how far the house leans (0 unread)
+    const double *lp = (const double *)(d.m + EXC_LIP);
+    const float *hu = (const float *)(d.m + EXC_HOUSE_UP);
+    bool fl = fb && isfinite(lp[0]) && fabs(lp[1] - pin[1]) < 4 && dxz((float)lp[0], (float)lp[2], (float)pin[0], (float)pin[2]) < 4;
+    float lx = fl ? (float)lp[0] : (float)pin[0], ly = fl ? (float)lp[1] : py - PIN_UP, lz = fl ? (float)lp[2] : (float)pin[2];
+    float lr = dxz(lx, lz, (float)p.x, (float)p.z), hn = hypotf(hypotf(hu[0], hu[1]), hu[2]);
+    float lean = isfinite(hn) && fabsf(hn - 1) < 0.1f ? acosf(clampf(hu[1] / hn, -1, 1)) : 0;
     auto slew_to = [&](float x, float z) { g.want[0] = jn[0] - wrap(atan2f(x - (float)p.x, z - (float)p.z) - pb); };
     auto arm_to = [&](float r, float y, float bucket) {   // the pin r from the slew's middle, at height y
         g.want[3] = bucket;
@@ -1260,6 +1279,20 @@ static void dig(Drive &d, uint8_t *in) {
         }
         g.want[1] = jn[1] + db, g.want[2] = jn[2] + ds;
     };
+    // the edge r from the slew's middle at height y: the pin put where it is from the edge now, aimed again each tick
+    auto lip_to = [&](float r, float y, float bucket) { arm_to(r + pr - lr, y + py - ly, bucket); };
+    // a point of the stroke, q from the slew's middle toward the spot
+    auto at = [&](float q, float *x, float *z) {
+        float r = fmaxf(dxz(g.x, g.z, (float)p.x, (float)p.z), 0.1f);
+        *x = (float)p.x + (g.x - (float)p.x) / r * q, *z = (float)p.z + (g.z - (float)p.z) / r * q;
+    };
+    // the cut's height at q: CUT under the ground there (raised by dz), never under dig_floor
+    auto cut_at = [&](float q) {
+        float x, z;
+        at(q, &x, &z);
+        float fl0 = dig_floor(j, x, z, (float)p.x, (float)p.z);
+        return fmaxf(fl0, ground(x, z, fl0 + CUT) - CUT) + g.dz;
+    };
     // toward the joints wanted: each input as calibrated, harder the further off; there when all are near
     auto there = [&](float tol) {
         int ok = 1;
@@ -1277,7 +1310,9 @@ static void dig(Drive &d, uint8_t *in) {
     int have = hauler_at(j.target, bed, &tl);
     if (d.phase != DIGGING || j.paused) {
     } else if (g.step == D_CAL) {
-        // each input in turn: pushed 0.6 s, a third of a second to settle, which joint moved how far; pushed back
+        // each input in turn on its own joint (0x1001f3d6c: lift the boom, reach the stick, tilt the bucket): pushed
+        // 0.6 s, a third of a second to settle, pushed back 0.6 s; which way it went, out and back (at an end it
+        // moves only one of them)
         int i = g.t / 92, t = g.t % 92;
         if (i == 0 && t == 0)
             for (int q = 0; q < 4; q++) g.map[q] = q, g.sg[q] = 1;
@@ -1290,13 +1325,11 @@ static void dig(Drive &d, uint8_t *in) {
             if (t == 0) memcpy(g.j0, jn, sizeof jn);
             if (t < 36) cmd[i] = 0.7f;
             else if (t >= 56) cmd[i] = -0.7f;
-            if (t == 55) {
-                int b = 0;
-                float dj[4];
-                for (int q = 0; q < 4; q++) dj[q] = q ? jn[q] - g.j0[q] : wrap(jn[q] - g.j0[q]);
-                for (int q = 1; q < 4; q++) if (fabsf(dj[q]) > fabsf(dj[b])) b = q;
-                if (fabsf(dj[b]) > 0.01f) g.map[i] = b, g.sg[i] = dj[b] > 0 ? 1.0f : -1.0f, g.moved++;
-                ml_log("autopilot: %s: input %d: joints %+.3f %+.3f %+.3f %+.3f", j.name, i, dj[0], dj[1], dj[2], dj[3]);
+            float dj = i ? jn[i] - g.j0[i] : wrap(jn[i] - g.j0[i]);
+            if (t == 55) g.d1 = dj, g.j0[i] = jn[i];
+            if (t == 91) {
+                if (fabsf(g.d1 - dj) > 0.02f) g.sg[i] = g.d1 - dj > 0 ? 1.0f : -1.0f, g.moved++;
+                ml_log("autopilot: %s: input %d: joint %d %+.3f out, %+.3f back", j.name, i, i, g.d1, dj);
             }
             g.t++;
         }
@@ -1305,13 +1338,12 @@ static void dig(Drive &d, uint8_t *in) {
         int left;
         float pref = have ? atan2f(bed[0] - (float)p.x, bed[2] - (float)p.z) : house;
         if (dig_spot(j, (float)p.x, (float)p.z, R_MIN, R_MAX, pref, &g.x, &g.z, &left)) {
-            lv = level_at(j, g.x, g.z), g.cut = fmaxf(lv, ground(g.x, g.z, lv) - CUT);
             // the stroke: out to 0.8 m past the spot, in to 1 m short of it, 0.3 m inside the area at most
             float r = dxz(g.x, g.z, (float)p.x, (float)p.z), ux = (g.x - (float)p.x) / r, uz = (g.z - (float)p.z) / r;
             auto in = [&](float q) { return in_area(j, (float)p.x + ux * q, (float)p.z + uz * q); };
             for (g.r0 = r; g.r0 + 0.1f <= r + 0.8f && in(g.r0 + 0.4f);) g.r0 += 0.1f;
             for (g.r1 = r; g.r1 - 0.1f >= fmaxf(R_DRAG, r - 1.0f) && in(g.r1 - 0.4f);) g.r1 -= 0.1f;
-            next(D_ABOVE);
+            g.dz = 0, g.up = lean, next(D_ABOVE);
         } else if (!left) {
             next(D_DONE);
             ml_log("autopilot: %s: the area is dug down to its sticks' marks", j.name);
@@ -1321,16 +1353,35 @@ static void dig(Drive &d, uint8_t *in) {
     } else {
         float r = dxz(g.x, g.z, (float)p.x, (float)p.z), gy = ground(g.x, g.z, lv), s = g.t * dt;
         g.t++;
+        // the edge into the ground: leaning further than as it began (its tracks lifting), the cut raised; a lot,
+        // given up; the edge stuck (the ground too hard for this depth), raised too
+        bool digs = g.step == D_LOWER || g.step == D_DRAG;
+        if (digs && lean - g.up > 2 * LEAN) {
+            ml_log("autopilot: %s: leans %.0f deg further, the cut given up", j.name, (lean - g.up) * 57.3f);
+            next(D_CURL);
+        } else if (digs && lean - g.up > LEAN) g.dz += 0.01f;
         if (g.step == D_ABOVE) {   // over the spot, the bucket open
-            slew_to(g.x, g.z), arm_to(g.r0, gy + OVER, B_DIG);
+            float x, z;
+            at(g.r0, &x, &z);
+            float y = ground(x, z, gy) + 0.8f;
+            slew_to(g.x, g.z), lip_to(g.r0, y, B_DIG);
             snprintf(d.status, sizeof d.status, "digging %.1f m above the level", gy - lv);
-            if (there(0.06f) || s > 10) next(D_LOWER);
-        } else if (g.step == D_LOWER) {   // down into it
-            arm_to(g.r0, g.cut + PIN_UP, B_DIG);
-            if (there(0.05f) || s > 5) next(D_DRAG);
-        } else if (g.step == D_DRAG) {   // dragged in along the cut
-            arm_to(g.r1, g.cut + PIN_UP, B_DRAG);
-            if (there(0.05f) || s > 6) next(D_CURL);
+            if ((there(0.06f) && hypotf(lr - g.r0, ly - y) < 0.3f) || s > 10) next(D_LOWER);
+        } else if (g.step == D_LOWER) {   // the edge down into it (the joints' error alone says little: 0.05 rad, 0.3 m)
+            float y = cut_at(g.r0);
+            slew_to(g.x, g.z), lip_to(g.r0, y, B_DIG);
+            if ((there(0.02f) && fabsf(ly - y) < 0.08f) || s > 4) g.sr = lr, next(D_DRAG);
+        } else if (g.step == D_DRAG) {   // dragged in, CUT under the ground ahead of the edge, the bucket closing
+            float q = fmaxf(g.r1, lr - 0.35f), f = clampf((g.r0 - lr) / fmaxf(g.r0 - g.r1, 0.1f), 0, 1), x, z;
+            at(lr, &x, &z);
+            slew_to(g.x, g.z), lip_to(q, cut_at(q), B_DIG + (B_DRAG - B_DIG) * f);
+            if (g.t % 30 == 0) {   // half a second and hardly in: too deep for this ground
+                if (g.sr - lr < 0.08f) g.dz += 0.1f;
+                g.sr = lr;
+            }
+            snprintf(d.status, sizeof d.status, "cutting %.2f m deep, %.1f m above the level", ground(x, z, ly) - ly, ly - level_at(j, x, z));
+            there(0.03f);
+            if (lr < g.r1 + 0.15f || s > 8) next(D_CURL);
         } else if (g.step == D_CURL) {
             g.want[3] = B_CURL;
             if (there(0.06f) || s > 3) next(D_RAISE);
@@ -3408,6 +3459,12 @@ int main() {
         assert(!dig_spot(LJ, 40, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 64);
         s_hill = [](float, float) { return -0.45f; };
         assert(!dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 0);
+        // dug 2 m down already, the excavator on the bank: not under its tracks, 1:1 from 3 m out
+        for (auto &a : LJ.area) a[1] = -5;
+        fit_plane(LJ);
+        s_hill = [](float x, float) { return x > 16.5f ? 0.0f : -2.0f; };
+        assert(dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && dxz(x, z, 18, 12) > 5);
+        fill();
         s_hill = 0;
     }
     for (float r = 3.5f; r <= 8.5f; r += 0.5f)   // the arm there and back, wherever the joints allow it
@@ -3439,9 +3496,9 @@ int main() {
     {   // the excavator: its levers the other way round than the names say for slew and stick; it finds that out,
         // digs a bucket, waits for a hauler, swings over its bed and tips
         static uint8_t exc[0x2000];
-        float *jt = (float *)(exc + EXC_JOINTS), *hf = (float *)(exc + EXC_HOUSE_FWD);
-        double *pin = (double *)(exc + EXC_PIN);
-        jt[0] = 0, jt[1] = 0.52f, jt[2] = 2.09f, jt[3] = 1.75f;
+        float *jt = (float *)(exc + EXC_JOINTS), *hf = (float *)(exc + EXC_HOUSE_FWD), *hu = (float *)(exc + EXC_HOUSE_UP);
+        double *pin = (double *)(exc + EXC_PIN), *lip = (double *)(exc + EXC_LIP);
+        jt[0] = 0, jt[1] = 1.13f, jt[2] = 2.09f, jt[3] = 1.75f;   // the boom at its top: lifting it moves nothing
         static const int MAP[4] = {0, 1, 2, 3};
         static const float SG[4] = {-1, 1, -1, 1}, RATE[4] = {0.6f, 0.27f, 0.45f, 1.0f};
         S = {18, 12, 0, 0, 0};   // facing +z, the area to its left or right
@@ -3450,7 +3507,7 @@ int main() {
         e.m = (uintptr_t)exc, e.job = 1, e.phase = DIGGING;
         nd = 0;
         int seen = 0, t = 0, waited = 0;
-        float low = 1e9f, off = -1;
+        float low = 1e9f, off = -1, lean = 0, under = 0, max_lean = 0;
         int outside = 0, cuts = 0;
         auto frame = [&]() {   // the house turned by -slew from the body (as the game's 0x10020b5a8), the pin at its end;
             float hy = (float)S.yaw - jt[0], r, h;   // its arm not quite the model's: longer, the foot higher and back
@@ -3458,7 +3515,15 @@ int main() {
             h = 1.12f * BOOM_L * sinf(jt[1]) + 0.9f * STICK_L * sinf(jt[1] - jt[2]) + 0.4f;
             hf[0] = sinf(hy), hf[1] = 0, hf[2] = cosf(hy);
             pin[0] = S.x + sinf(hy) * (FOOT_Z + r), pin[1] = FOOT_Y + h, pin[2] = S.z + cosf(hy) * (FOOT_Z + r);
-            low = fminf(low, h + FOOT_Y);
+            // the edge 1.6 m on from the pin, turned with the stick and the bucket; the ground (0) hard: the edge more
+            // than 0.15 m in leans the machine 1 rad a metre (its tracks lifting), and the ground holds it at 0.5 m
+            float a = jt[1] - jt[2] + 0.6f - jt[3], er = r + 1.6f * cosf(a), eh = h + 1.6f * sinf(a), in = -(FOOT_Y + eh) - 0.15f;
+            lean = fmaxf(0, in) * 1.0f;
+            if (in > 0.35f) pin[1] += in - 0.35f, eh += in - 0.35f;
+            hu[0] = 0, hu[1] = cosf(lean), hu[2] = sinf(lean);
+            lip[0] = S.x + sinf(hy) * (FOOT_Z + er), lip[1] = FOOT_Y + eh, lip[2] = S.z + cosf(hy) * (FOOT_Z + er);
+            low = fminf(low, (float)lip[1]);
+            if (e.dg.step == D_DRAG) under = fmaxf(under, -(float)lip[1]);
         };
         frame();
         auto tick = [&]() {
@@ -3472,7 +3537,8 @@ int main() {
                 jt[q] = clampf(jt[q] + SG[i] * c * RATE[q] / 60, JMIN[q], JMAX[q]);
             }
             frame();
-            if (e.dg.step == D_DRAG) cuts++, outside += !in_area(LJ, (float)pin[0], (float)pin[2]);
+            max_lean = fmaxf(max_lean, lean);
+            if (e.dg.step == D_DRAG) cuts++, outside += !in_area(LJ, (float)lip[0], (float)lip[2]);
             float bed[3], tl;
             if (e.dg.step == D_DUMP && was != D_DUMP && hauler_at(0, bed, &tl))
                 off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
@@ -3480,13 +3546,15 @@ int main() {
             t++;
         };
         while (t < 60 * 120 && !(e.dg.step == D_WAIT && (waited += 1) > 120)) tick();
-        printf("excavator: levers %d%c %d%c %d%c %d%c, %d moved; at %.0f s waiting for a hauler: %s; the pin down to %.2f m\n",
+        printf("excavator: levers %d%c %d%c %d%c %d%c, %d moved; at %.0f s waiting for a hauler: %s; the edge down to %.2f m\n",
                e.dg.map[0], e.dg.sg[0] > 0 ? '+' : '-', e.dg.map[1], e.dg.sg[1] > 0 ? '+' : '-', e.dg.map[2],
                e.dg.sg[2] > 0 ? '+' : '-', e.dg.map[3], e.dg.sg[3] > 0 ? '+' : '-', e.dg.moved, t / 60.0f,
                e.dg.step == D_WAIT ? "yes" : "NO", low);
         for (int i = 0; i < 4; i++) assert(e.dg.map[i] == MAP[i] && e.dg.sg[i] == SG[i]);
-        printf("excavator: dragging, the pin out of the area %d of %d ticks\n", outside, cuts);
-        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.35f + PIN_UP + 0.3f && cuts && !outside);
+        printf("excavator: dragging, the edge out of the area %d of %d ticks, %.2f m in at most, leaning %.3f rad at most\n",
+               outside, cuts, under, max_lean);
+        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.2f && cuts && !outside);
+        assert(under < 0.6f && max_lean < 2 * LEAN);
         nd = 1;   // a hauler at the load stick
         memset(&drives[0], 0, sizeof drives[0]);
         drives[0].m = (uintptr_t)s_mach, drives[0].job = 0, drives[0].phase = LOADING;
