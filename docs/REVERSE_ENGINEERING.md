@@ -6,6 +6,18 @@ are an older build's. The
 executable is stripped: functions have no names, they are found by the texts they use. At run time add
 `ml_slide()`.
 
+## staging3 (Steam build 27427751)
+
+The macOS arm64 executable has UUID `C490278E-6B10-378E-8A72-D769FB52AEDB`. In the loader and examples,
+`ML_GAME_VALUE` takes the December 14 value first and the staging3 value second. The site step moved from
+`0x100a44264` to `0x100aa2b24` with identical first 16 bytes. Those bytes alone cannot verify the data layout.
+`src/game.c` checks the full UUID before the site hook or any code mod starts.
+
+The machine vector and controlled index moved to `+0x143b0` and `+0x14774`. The position and forward vtable
+slots are now `0xf0` and `0x130`. Check the vehicle type lists separately from the general vector. The map,
+cell dimensions and page vectors moved by different amounts (see `examples/terrain.h`). The material records
+grew from `0x160` to `0x168`. The camera view is still `0xed80` below the site and Dear ImGui is still 1.92.9.
+
 ## A new build of the game
 
 `re/port.py` finds old addresses in the new build's disassembly by matching the code around them. From 0.2.0 to the

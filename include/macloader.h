@@ -5,8 +5,8 @@
 //     void ml_mod_start(const char *dir);   // dir: the mod's folder, for its own files and settings
 // From there the mod uses the functions below; link it with -undefined dynamic_lookup, they live in the loader.
 //
-// Addresses of the game are those of its disassembly (unslid); add ml_slide(). They are for one build of the game:
-// check the code's bytes before you patch or hook (ml_hook does), so a mod does nothing on another build.
+// Addresses of the game are those of its disassembly (unslid); add ml_slide(). Select addresses and field offsets
+// for the running build. Check the code bytes before patching or hooking (ml_hook does this).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -37,6 +37,12 @@ void ml_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void *ml_pack_read(const char *name, size_t *n);
 // Load address slide of the game executable.
 uintptr_t ml_slide(void);
+// The UUID prefix of a supported game, or 0. The loader checks the whole UUID before starting code mods.
+#define ML_GAME_D2C66119 0xD2C66119u
+#define ML_GAME_C490278E 0xC490278Eu
+uint32_t ml_game_build(void);
+// For the two known builds, in release order. Only use after game identification.
+#define ML_GAME_VALUE(beta, staging3) (ml_game_build() == ML_GAME_C490278E ? (staging3) : (beta))
 // Writes bytes over the game's code. 0 on success.
 int ml_write_code(uintptr_t at, const void *bytes, size_t n);
 // Hooks the game function at target (slid) whose first 16 bytes must equal expect; *original gets a function that

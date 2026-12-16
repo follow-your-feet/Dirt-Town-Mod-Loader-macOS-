@@ -11,9 +11,13 @@ extern int ml_starting;                        // the mod being started, -1 outs
 int ml_mod_on(int mod);                        // a mod's functions run (-1: the loader's own)
 int ml_switch_mod(const char *name, int on);   // 1 when its code is switched now (0: none, or not startable)
 void ml_restart(void);                         // quits the game and starts it again with the loader
+// Identify the main executable before installing any game hooks (src/game.c).
+struct mach_header_64;
+uint32_t ml_identify_game(const struct mach_header_64 *h);
+int ml_game_init(void);
 // Hooks the site's step (src/site.c): runs the mods' ml_on_site_step functions, the dev commands, and attaches to
 // the game's Dear ImGui once it is up.
-void ml_site_init(void);
+int ml_site_init(void);
 void ml_camera_init(void);
 extern uintptr_t ml_site_now;
 extern int ml_site_age;
