@@ -2,7 +2,7 @@
 // runs what the mods asked for there.
 #include "loader.h"
 
-#define SITE_STEP 0x100a44264   // void step(Site*), Dirt Town 0.2.x beta (0.2.0: 0x1009fe8f0)
+#define SITE_STEP ML_GAME_VALUE(0x100a44264, 0x100aa2b24)   // void step(Site*)
 static const uint8_t STEP_PROLOGUE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
                                           0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d};
 
@@ -24,7 +24,10 @@ static void step(uintptr_t site) {
     ml_devcmd_tick(site);
 }
 
-void ml_site_init(void) {
-    if (ml_hook(SITE_STEP + ml_slide(), STEP_PROLOGUE, (void *)step, (void **)&g_step))
+int ml_site_init(void) {
+    if (ml_hook(SITE_STEP + ml_slide(), STEP_PROLOGUE, (void *)step, (void **)&g_step)) {
         ml_log("site: not this game build, code mods stay off");
+        return 0;
+    }
+    return 1;
 }

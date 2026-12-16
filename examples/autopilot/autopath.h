@@ -8,7 +8,7 @@
 //
 // The ground's top: the column of its cell (as the shovel reads it, examples/shovel/shovel.c), its top layer's
 // material byte (low 5 bits: an index into the site's own materials, by name) and its density (+8, low 16 bits, 0
-// loose .. 65535 compacted), as the game's own debug dump reads them (0x100b4d9e4). Build D2C66119.
+// loose .. 65535 compacted), as the game's own debug dump reads them (0x100b4d9e4 on D2C66119).
 #include <time.h>
 #include <queue>
 #include <vector>
@@ -42,18 +42,9 @@ static float soil(float x, float z, int *known = 0, char *name = 0, float *dens 
 static float ap_ground(float x, float z) { return s_test_ground ? s_test_ground(x, z) : ground(x, z, NAN); }
 #else
 static float ap_ground(float x, float z) { return ground(x, z, NAN); }
-#define G_MAP 0x3700
-#define G_CELL 0x37b4        // float, m
-#define G_W 0x37a4
-#define G_H 0x37a8
-#define G_X0 0x37c4          // int, the grid's first cell in x
-#define G_Z0 0x37c8
-#define G_STRIDE 0x37ac
-#define G_PTAB 0x3908
-#define G_PAGES 0x3940
-#define G_MATS 0x2f78        // std::vector of the site's materials, 0x160 bytes each, the name (std::string) first
-#define COL_FIND 0x1005fe504
-#define COL_GROUND 0x1005f1a14
+#include "../terrain.h"
+#define G_MATS ML_GAME_VALUE(0x2f78, 0x2f98)   // site's vector of materials, the name first
+#define G_MAT_SIZE ML_GAME_VALUE(0x160u, 0x168u)
 struct ApColRef { uint64_t id; uint32_t slot; };
 struct ApCol { float bottom, unused; uint32_t loose, materials; float layer[4]; };
 
@@ -70,14 +61,14 @@ static uintptr_t g_mat_site;
 static void read_materials(void) {
     g_mat_site = g_site, g_nmat = 0;
     uintptr_t b = *(uintptr_t *)(g_site + G_MATS), e = *(uintptr_t *)(g_site + G_MATS + 8);
-    if (!b || (b & 7) || e < b || (e - b) % 0x160 || (e - b) / 0x160 > 32) {
+    if (!b || (b & 7) || e < b || (e - b) % G_MAT_SIZE || (e - b) / G_MAT_SIZE > 32) {
         ml_log("autopilot: the site's materials not where expected (%#lx..%#lx): ground read as %.1f", (unsigned long)b,
                (unsigned long)e, SOIL_DEFAULT);
         return;
     }
-    int n = (int)((e - b) / 0x160);
+    int n = (int)((e - b) / G_MAT_SIZE);
     for (int i = 0; i < n; i++) {   // libc++ (Apple arm64): a long string's flag in byte 23, else its length there
-        const char *s = (const char *)(b + i * 0x160u), *p = s;
+        const char *s = (const char *)(b + i * G_MAT_SIZE), *p = s;
         size_t len = (unsigned char)s[23];
         if (len & 0x80) p = *(const char **)s, len = *(const size_t *)(s + 8);
         if (!p || len > 15) len = 0;

@@ -1,14 +1,13 @@
 // World to screen, for mods that draw over the game (ImGui). The game's main loop keeps its view (position, yaw, pitch,
 // fov, roll) in its own frame, as it keeps the site: at a fixed distance below the site. The loader builds the game's
-// camera from it (0x10065dd84, as the game does for its labels) and projects with the game's own function
-// (0x100069348). Dirt Town 0.2.x beta (UUID D2C66119).
+// camera from it and projects with the game's own function, as it does for its labels.
 #include "loader.h"
 #include <math.h>
 #include <string.h>
 
 #define VIEW_BELOW_SITE 0xed80   // View: double x, y, z, pad; float yaw, pitch, fov (deg), roll
-#define BUILD 0x10065dd84        // Camera build(const View *, float width, float height), returned through x8
-#define PROJECT 0x100069348      // bool project(const Camera *, const double world[3], float screen[2])
+#define BUILD ML_GAME_VALUE(0x10065dd84, 0x1006acae0)        // Camera build(const View *, float width, float height), returned through x8
+#define PROJECT ML_GAME_VALUE(0x100069348, 0x10006a4ec)      // bool project(const Camera *, const double world[3], float screen[2])
 
 // +0 double x, y, z; +0x20 float forward; +0x30 right; +0x40 fov (deg), width, height. project: depth along forward,
 // x = (1 + right.d / (depth tan(fov / 2) width / height)) width / 2, y = (1 - up.d / (depth tan(fov / 2))) height / 2.

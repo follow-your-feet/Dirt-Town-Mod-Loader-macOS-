@@ -13,7 +13,7 @@ extern "C" {
 #include "loader.h"
 }
 
-#define GAME_GIMGUI 0x101381e70   // ImGuiContext *GImGui (unslid; 0.2.0: 0x101329d10)
+#define GAME_GIMGUI ML_GAME_VALUE(0x101381e70, 0x101415d90)   // ImGuiContext *GImGui (unslid; 0.2.0: 0x101329d10)
 
 static ImGuiContext *g_ctx;
 static bool g_dump;

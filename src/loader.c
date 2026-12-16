@@ -70,8 +70,8 @@ __attribute__((constructor)) static void start(void) {
     int r = ml_build_pack(g_pack, mods, cache, g_pack_copy, sizeof g_pack_copy);
     if (r <= 0) g_pack_copy[0] = 0;
     ml_log(r > 0 ? "data overrides on: %d file(s)" : r == 0 ? "no data overrides" : "data overrides off", r);
+    if (!ml_game_init() || !ml_site_init()) return;
     ml_devcmd_init(root);
-    ml_site_init();
     ml_camera_init();
     ml_load_mods(mods);
     ml_menu_init(mods, system_german());   // ponytail: the game's own language setting would be better

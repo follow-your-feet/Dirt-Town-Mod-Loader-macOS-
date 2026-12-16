@@ -1,10 +1,10 @@
 // The shovel, an example code mod: its key (9, see shovel_ui.cpp) takes it up, 1-8 put it away. On foot a left click digs a small
 // heap of soil where the player aims, the next click lays it down again where they aim then.
 //
-// Addresses are for the Dirt Town 0.2.x beta (UUID D2C66119), macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
+// Addresses are for the Dirt Town 0.2.x beta and staging3, macOS arm64; docs/REVERSE_ENGINEERING.md says how they were
 // found. On another build the loader does not run site steps, so the shovel stays off.
 //
-// The ground is a grid of columns (site + 0x3700, the "map"): each 32 bytes, a bottom, a material byte per layer
+// The ground is a grid of columns (site + G_MAP, the "map"): each 32 bytes, a bottom, a material byte per layer
 // and up to four layer thicknesses. Digging thins the top layer of each column in a small disc, laying adds a layer
 // with the game's own function. Both go through the map's own setter, which the game applies on its next step:
 // the ground is redrawn and the soil slumps as the game's own does.
@@ -15,23 +15,12 @@
 #include <stdio.h>
 #include <string.h>
 
-// functions (unslid)
-#define COL_FIND 0x1005fe504     // ColRef find(Map*, u32 cell, float below): a stacked column, id < 0: the ground's own
-#define COL_GROUND 0x1005f1a14   // Col *ground(Map*, u64 id): the ground's own column of a cell
-#define COL_SET 0x1005fe724      // void set(Map*, u64 id, u64 slot, const Col*): applied on the next step
-#define COL_LAY 0x100899114      // void lay(Site*, float below, float thickness, u32 cell, u64 material)
-#define SURFACE 0x10088c170      // float surface(Site*, float x, float z, float below)
-// site fields
-#define AIM 0x9a0               // double x, y, z: the ground point the player aims at
-#define MAP 0x3700
-#define CELL_SIZE 0x37b4         // float, metres
-#define GRID_W 0x37a4            // int cells
-#define GRID_H 0x37a8
-#define GRID_X0 0x37c4           // int, the grid's first cell in x
-#define GRID_Z0 0x37c8
-#define PAGE_STRIDE 0x37ac       // stacked columns: blocks of 32 x 32 cells, pages of 1024 columns
-#define PAGE_TABLE 0x3908
-#define PAGES 0x3940
+#include "../terrain.h"
+
+#define COL_SET ML_GAME_VALUE(0x1005fe724, 0x10063ecac)   // void set(Map*, u64 id, u64 slot, const Col*)
+#define COL_LAY ML_GAME_VALUE(0x100899114, 0x1008e9f20)   // void lay(Site*, float below, float thickness, u32 cell, u64 material)
+#define SURFACE ML_GAME_VALUE(0x10088c170, 0x1008dcf74)   // float surface(Site*, float x, float z, float below)
+#define AIM 0x9a0   // double x, y, z: the ground point the player aims at
 
 // The shovel's size. ponytail: constants, a [shovel] table in a mod file once someone wants to tune them
 #define REACH 1.1f               // metres ahead of the player, when the aim is off
@@ -54,19 +43,19 @@ static void *fn(uintptr_t addr) { return (void *)(addr + g_slide); }
 
 // The cell under x, z; -1 off the grid.
 static int64_t cell_at(uintptr_t site, float x, float z) {
-    float cs = *(float *)(site + CELL_SIZE);
-    int w = *(int *)(site + GRID_W), h = *(int *)(site + GRID_H);
-    int cx = (int)floorf(x / cs) - *(int *)(site + GRID_X0), cz = (int)floorf(z / cs) - *(int *)(site + GRID_Z0);
+    float cs = *(float *)(site + G_CELL);
+    int w = *(int *)(site + G_W), h = *(int *)(site + G_H);
+    int cx = (int)floorf(x / cs) - *(int *)(site + G_X0), cz = (int)floorf(z / cs) - *(int *)(site + G_Z0);
     return cx < 0 || cz < 0 || cx >= w || cz >= h ? -1 : (int64_t)cx + (int64_t)w * cz;
 }
 
 static Col col_get(uintptr_t site, ColRef r) {
-    if ((int64_t)r.id < 0) return *((Col * (*)(uintptr_t, uint64_t)) fn(COL_GROUND))(site + MAP, r.id);
-    uint32_t lo = (uint32_t)r.id, w = *(uint32_t *)(site + GRID_W), q = lo / w;
-    uint32_t block = (q >> 5) * *(uint32_t *)(site + PAGE_STRIDE) + ((lo - q * w) >> 5);
-    uint64_t pages = *(uint64_t *)(*(uint64_t *)(site + PAGE_TABLE) + block * 24ull);
+    if ((int64_t)r.id < 0) return *((Col * (*)(uintptr_t, uint64_t)) fn(COL_GROUND))(site + G_MAP, r.id);
+    uint32_t lo = (uint32_t)r.id, w = *(uint32_t *)(site + G_W), q = lo / w;
+    uint32_t block = (q >> 5) * *(uint32_t *)(site + G_STRIDE) + ((lo - q * w) >> 5);
+    uint64_t pages = *(uint64_t *)(*(uint64_t *)(site + G_PTAB) + block * 24ull);
     uint32_t page = *(uint32_t *)(pages + (r.id >> 32) * 4);
-    return *(Col *)(*(uint64_t *)(site + PAGES) + ((uint64_t)page << 15) + r.slot * 32ull);
+    return *(Col *)(*(uint64_t *)(site + G_PAGES) + ((uint64_t)page << 15) + r.slot * 32ull);
 }
 
 // The local player's walker when they are on foot, else 0.
@@ -79,13 +68,13 @@ static uintptr_t walker(uintptr_t site) {
 static float dig(uintptr_t site, float x, float z) {
     ColRef (*find)(uintptr_t, uint32_t, float) = fn(COL_FIND);
     void (*set)(uintptr_t, uint64_t, uint64_t, const Col *) = fn(COL_SET);
-    float cs = *(float *)(site + CELL_SIZE), taken = 0;
+    float cs = *(float *)(site + G_CELL), taken = 0;
     for (float dz = -RADIUS; dz <= RADIUS; dz += cs)
         for (float dx = -RADIUS; dx <= RADIUS; dx += cs) {
             float r = sqrtf(dx * dx + dz * dz);
             int64_t cell = cell_at(site, x + dx, z + dz);
             if (r > RADIUS || cell < 0) continue;
-            ColRef ref = find(site + MAP, (uint32_t)cell, 1e30f);
+            ColRef ref = find(site + G_MAP, (uint32_t)cell, 1e30f);
             Col c = col_get(site, ref);
             float want = DEPTH * (1 - r / RADIUS), got = 0;
             for (int i = 3; i >= 0 && got < want; i--) {   // from the top layer down: soil laid is a thin layer
@@ -96,7 +85,7 @@ static float dig(uintptr_t site, float x, float z) {
                 got += take;
             }
             if (got <= 0) continue;
-            set(site + MAP, ref.id, ref.slot, &c);
+            set(site + G_MAP, ref.id, ref.slot, &c);
             taken += got * cs * cs;
         }
     return taken;
@@ -105,7 +94,7 @@ static float dig(uintptr_t site, float x, float z) {
 // Lays m3 of the shovel's material in the disc, as a cone.
 static void lay(uintptr_t site, float x, float z, float m3) {
     void (*add)(uintptr_t, float, float, uint32_t, uint64_t) = fn(COL_LAY);
-    float cs = *(float *)(site + CELL_SIZE), sum = 0;
+    float cs = *(float *)(site + G_CELL), sum = 0;
     for (int pass = 0; pass < 2; pass++)
         for (float dz = -RADIUS; dz <= RADIUS; dz += cs)
             for (float dx = -RADIUS; dx <= RADIUS; dx += cs) {

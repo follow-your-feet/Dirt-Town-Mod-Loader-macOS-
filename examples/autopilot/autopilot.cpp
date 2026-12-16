@@ -13,7 +13,7 @@
 //   road (lanes wide) or a plane, so many cm a pass; spoil goes into low spots on the way, else onto piles beside.
 // Each site has its own networks and jobs (autopilot-<site>.txt); the site's name comes from the game's own log.
 //
-// Dirt Town 0.2.x beta, macOS arm64; docs/REVERSE_ENGINEERING.md, "Machines", says how it was found. Every machine
+// Dirt Town 0.2.x beta and staging3, macOS arm64; docs/REVERSE_ENGINEERING.md, "Machines", says how it was found. Every machine
 // class has a vtable; slot 0x18 is step(machine, ctx, const Input *, dt), one tick with the driver's input record.
 // The autopilot puts its own step there: for the machines it drives it changes the record before the class's step
 // reads it.
@@ -39,17 +39,17 @@
 #define IN_TRACK_L 0x30      // crawlers: each track -1..1
 #define IN_TRACK_R 0x34
 #define HAULER_PAYLOAD 0x13ac   // hauler: float, kg in the bed (the game's "hauler tip .. payload_kg" debug line)
-#define STEER_STATE 0x1780   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
+#define STEER_STATE ML_GAME_VALUE(0x1780, 0x17e0)   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
 #define STEER_CFG 0x1158     // hauler: -> its settings, steer_max_deg at +0x804
 #define MODE 0xca4       // machine: byte 0..2, saved with the site; a hauler takes its steering only at 2 (0x100234fe8)
-#define SITE_HAULERS 0x10ca8    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
-#define SITE_EXCAVATORS 0x10cc0 // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
-#define SITE_LOADERS 0x10b78    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
-#define SITE_DOZERS 0x10c90     // site: its dozers (0x100889bb0, the debug dump)
+#define SITE_HAULERS ML_GAME_VALUE(0x10ca8, 0x10ef0)    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
+#define SITE_EXCAVATORS ML_GAME_VALUE(0x10cc0, 0x10f08) // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
+#define SITE_LOADERS ML_GAME_VALUE(0x10b78, 0x10dc0)    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
+#define SITE_DOZERS ML_GAME_VALUE(0x10c90, 0x10ed8)     // site: its dozers (0x100889bb0, the debug dump)
 #define GRADE_HOLD 0x5b4        // machine: u8, the game's own grade hold on (the dump's "grade_hold holding")
-#define EXC_JOINTS 0x1284       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
-#define EXC_HOUSE_FWD 0x11e0    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
-#define EXC_PIN 0x1260          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
+#define EXC_JOINTS ML_GAME_VALUE(0x1284, 0x1804)       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
+#define EXC_HOUSE_FWD ML_GAME_VALUE(0x11e0, 0x1760)    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
+#define EXC_PIN ML_GAME_VALUE(0x1260, 0x17e0)          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
 #define IN_REACH 0x1c           // Which moves which, and which way, the autopilot finds out itself (dig(), D_CAL).
@@ -1380,7 +1380,7 @@ static void dig(Drive &d, uint8_t *in) {
 #define LANE_W 3.25f     // m: a lane (roads.toml, street lane_width)
 #define PASS_W 3.6f      // m: a pass: the blade's 4.08 m (dozer.toml) less some overlap
 #define GRADE_TOL 0.05f  // m: this near the target is done
-#define BLADE_EDGE 0x1001d8520   // dozer: its blade's lowest point, world double x, y, z, w, returned through x8 (the
+#define BLADE_EDGE ML_GAME_VALUE(0x1001d8520, 0x1001fb2e8)   // dozer: its blade's lowest point, world double x, y, z, w, returned through x8 (the
                                  // debug dump's "blade_edge"; the game's own grade hold servos lift on its y, 0x1001d9608)
 static float s_blade_m3 = 3;     // m³ the blade pushes before it carries it off (ponytail: the game has no figure)
 
@@ -1663,7 +1663,8 @@ struct EdgeRet { double x, y, z; uint64_t w; };   // not all doubles: so returne
 static int blade_edge(uintptr_t m, float e[3]) {
     static const uint8_t CODE[16] = {0x00, 0x18, 0xc5, 0x3d, 0x01, 0x1c, 0xc5, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0xe8, 0x49, 0xf9};
     static int ok = -1;
-    if (ok < 0 && !(ok = !memcmp((const void *)(BLADE_EDGE + ml_slide()), CODE, sizeof CODE)))
+    static const uint8_t STAGING_CODE[16] = {0x00, 0xd0, 0xc6, 0x3d, 0x01, 0xd4, 0xc6, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0x58, 0x4d, 0xf9};
+    if (ok < 0 && !(ok = !memcmp((const void *)(BLADE_EDGE + ml_slide()), ML_GAME_VALUE(CODE, STAGING_CODE), sizeof CODE)))
         ml_log("autopilot: the dozer's blade edge is not at 0x%lx in this build: no grading", (unsigned long)BLADE_EDGE);
     if (!ok || !in_list(m, SITE_DOZERS)) return 0;
     EdgeRet r = ((EdgeRet (*)(uintptr_t))(BLADE_EDGE + ml_slide()))(m);
@@ -3046,6 +3047,7 @@ static float s_map = 1e9f;   // the map's edge: x and z from 0 to this
 static uint8_t s_mach[0x2000], s_site[0x11000], s_steering[0x40], s_cfg[0x900];
 static uintptr_t s_list[2];
 extern "C" {
+uint32_t ml_game_build(void) { return getenv("AP_STAGING3") ? ML_GAME_C490278E : ML_GAME_D2C66119; }
 void ml_log(const char *, ...) {}
 uintptr_t *ml_machines(uintptr_t, size_t *n) { *n = 0; return 0; }
 uintptr_t ml_controlled(uintptr_t) { return 0; }

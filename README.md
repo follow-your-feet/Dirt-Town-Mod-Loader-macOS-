@@ -7,8 +7,9 @@ is back to normal.
 The game's own mods (the `mods` folder of your profile, format 2) keep working as before. This loader adds what
 they cannot do yet.
 
-> Early stage. Tested on the Dirt Town 0.2.x beta of 14 December 2026 (build D2C66119), macOS on Apple Silicon. Code
-> mods need the game build the loader knows; on another build they stay off and say so in the log.
+> Tested on Apple Silicon with the 14 December 2026 beta (`D2C66119`) and staging3 (Steam build 27427751,
+> `C490278E`). The loader checks the full executable UUID at startup. On an unknown build it logs the mismatch
+> and skips code mods. Data overrides still work.
 
 ## What it does
 
@@ -145,16 +146,20 @@ the functions of [include/macloader.h](include/macloader.h): `ml_on_site_step`, 
 work there, on the game's own UI), `ml_hook`, `ml_write_code`, `ml_log`, and `ml_pack_read` for a file of the
 game's own `data.pack` (examples/dozer_xl builds an official mod out of the game's files with it). A tool of one's own goes on the belt with `ml_belt_slot` (icon from `ml_icon`), its keys into a controls card in the game's style with `ml_hint`, and `ml_tool_away` puts the game's tool away. When the player switches the mod off,
 the loader skips its step and frame functions and calls its `ML_MOD_SWITCHED(int on)`, if it has one, to stop
-the rest. The game's addresses are those of one
-build: check its code bytes before you hook or patch (`ml_hook` does), so the mod does nothing on another build.
+the rest.
+
+Prefer the loader's machine and camera functions. When a mod needs game addresses or field offsets, select
+them with `ML_GAME_VALUE(beta, staging3)` or check `ml_game_build()` and return early on builds the mod
+doesn't support. Check the code bytes before patching or hooking (`ml_hook` does this). Update the bundled
+mods along with the loader. Older mods that use their own offsets may still assume the December 14 layout.
 
 ## How it works
 
 - The app (`app/launcher.sh`) or `run.sh` starts the game with `DYLD_INSERT_LIBRARIES`. The game is not built with the hardened runtime, so
   macOS lets it load the library.
-- The loader hooks `fopen` and the site's step (only on the game build it knows: it checks the code first),
-  and attaches to the game's Dear ImGui 1.92.9 context; `third_party/imgui` is that version. Code mods use the
-  loader's copy of Dear ImGui.
+- The loader intercepts `fopen` for data overrides. On a supported build it also verifies the site step's
+  first 16 bytes before installing the hook and starting code mods. It attaches to the game's Dear ImGui
+  1.92.9 context. Code mods use the loader's copy in `third_party/imgui`.
 - For data overrides: at start it makes an APFS clone of `data.pack` (instant, takes no extra disk
   space), appends the override files and a new index, and gives the game that copy when it opens `data.pack`.
   The copy is rebuilt only when an override file changes.
@@ -170,7 +175,10 @@ mods and the cache.
 ./build.sh                                     # build/libdtmodloader.dylib, build/mods/
 ./build.sh app                                 # the app and its release zip
 DT_LOADER_UI_TRACE=1 ./run.sh                  # logs the game's Dear ImGui windows whenever they change
-clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c
+clang -Wall -Wextra tests/game_test.c src/game.c -o build/game_test && build/game_test
+clang++ -std=c++17 -DAP_SELFTEST -Iinclude -Ithird_party/imgui examples/autopilot/autopilot.cpp -o build/aptest
+(cd build && ./aptest && AP_STAGING3=1 ./aptest)
+clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c -lz
 build/pack_test "<game>/data.pack" <mods dir> <cache dir>   # builds a pack with overrides, without the game
 DT_LOADER_TRACE=1 ./run.sh                     # logs every file the game opens
 ```
