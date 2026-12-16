@@ -395,6 +395,7 @@ static void step(uintptr_t site) {
 
 ML_MOD_START(const char *dir) {
     (void)dir;
+    if (ml_game_build() != ML_GAME_D2C66119) { ml_log("tk: test kit, only for game build D2C66119: off"); return; }
     static const uint8_t button[16] = {0xff, 0x83, 0x05, 0xd1, 0xef, 0x3b, 0x0c, 0x6d,
                                        0xed, 0x33, 0x0d, 0x6d, 0xeb, 0x2b, 0x0e, 0x6d};
     snprintf(g_cmd, sizeof g_cmd, "%s/tk.txt", getenv("ML_ROOT") ? getenv("ML_ROOT") : "/tmp");

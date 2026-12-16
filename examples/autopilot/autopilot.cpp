@@ -2400,6 +2400,8 @@ static void work(Drive &d) {
     if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
         int t = mtype(d.m);
         const char *no = t != M_EXCAVATOR && t != M_LOADER ? "not an excavator or a wheel loader"
+                       // ponytail: the loading offsets (bucket lip, grains, tools, loader arms) are D2C66119's only
+                       : ml_game_build() != ML_GAME_D2C66119 ? "loading not ported to this game build yet"
                        : j.na < 3 ? "its grade sticks' colour needs 3 or more sticks round the area"
                        : g_site && g_ga[j.garea & 7].road ? "its grade sticks are a road: make them a plane" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
                        : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
