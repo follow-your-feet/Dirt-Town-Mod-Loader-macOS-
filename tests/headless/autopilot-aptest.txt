@@ -4,5 +4,13 @@ job 1.000 0.560 0.160 0 20.0 0.00 0.00 0.00 0 0 nan 0.00 0.00 0.00 0 0 nan Load 
 jt 0 0
 jl 0
 jla 0
+job 0.220 0.760 0.960 0 20.0 98.00 30.00 52.00 1 0 0.0000 112.00 30.00 84.00 1 0 nan Haul 3
+jt 0 0
+job 0.460 0.860 0.360 0 20.0 0.00 0.00 0.00 0 0 nan 0.00 0.00 0.00 0 0 nan Load 4
+jt 0 0
+jl 2
+jla 1
 m 0 1 hauler
 m 1 0 excavator
+m 2 3 hauler_2
+m 3 2 large_loader_2

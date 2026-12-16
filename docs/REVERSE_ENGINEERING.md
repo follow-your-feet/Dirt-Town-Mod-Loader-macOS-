@@ -192,7 +192,8 @@ and the key field in the controls window's header.
 ## Machines
 
 Every machine (walkers too) is an object whose first word is its class's vtable; the classes share the slots
-(found from the minimap and the rig's script interface). `src/machine.c` has them for mods (`ml_pose`, `ml_yaw`).
+(found from the minimap and the rig's script interface). `src/machine.c` has them for mods (`ml_pose`, `ml_yaw`,
+`ml_forward`).
 
 | slot | what |
 |---|---|
@@ -215,8 +216,8 @@ account's `log` folder: "site '<name>' loaded in ..." (the main menu's site is `
 
 A hauler (vtable step `0x100234f50` in D2C66119) takes throttle and brake from the record always, but its steering
 only while the byte at `machine + 0xca4` is 2 (`0x100234fe8`); otherwise the wheels hold their angle. The byte is
-0..2 and saved with the site (`+0x168` of a machine's saved state); a hauler nobody has sat in has 0, so the autopilot
-sets 2 for each tick it drives one. The articulation: `[machine + 0x1780]` points to the steering, the angle now
+the engine's state (0 off, 1 cranking, 2 running; the debug dump prints it by name) and saved with the site (`+0x168`
+of a machine's saved state); a hauler nobody has started has 0, so the autopilot sets 2 for each tick it drives one. The articulation: `[machine + 0x1780]` points to the steering, the angle now
 in rad at `+0x28`, turning toward `input+4 * steer_max` at the steer rate (also standing still);
 `steer_max_deg` is at `[machine + 0x1158] + 0x804`. The yaw the machine reports is the front body's: it swings by
 about half the articulation as the hauler steers, even standing.
@@ -242,6 +243,61 @@ game's summon ("summon: %s to (%.1f, %.1f) at tick %d"), the station's bring ("s
 fleet's rebuild use. It takes the height from `0x10088e278(Site *, float x, float z)`, the ground's height
 (`ml_ground`), and calls `0x100a34088(site, machine, double pos[4], yaw, 0)`, which hands it to the machine's
 class. `ml_place` does it; whether its yaw is `ml_yaw`'s the autopilot's log says ("yaw .. asked, .. got").
+
+### Resting machines
+
+The site puts a machine to rest when its levers are still: a byte per machine at `site + 0x22f20`, set by
+`wake(Site *)` (`0x1008e9cfc`) each tick from the site's own input records (`site + 0x14308` points to them, 0xe4
+bytes per machine in the machines' order). A resting machine's joints still follow the record its step is given,
+but its soil tools cut nothing: a bucket driven only through the step's record passes through the ground and comes
+up empty. So a mod that drives a machine nobody sits in must also write its levers into the site's record before
+`wake` runs; `examples/autopilot` hooks `wake` and does that with the levers of its last tick.
+
+### The debug dump
+
+`0x100b4d9e4(Site *, const std::string &path, "all", 3)` writes the game's debug dump (F8): a section per machine
+(`[machine N kind]` with its engine, payload, what carries it and what it carries), `[soil_tools]`, `[blocks]` and
+`[grains]` (alive, sleeping, moving, and per container its m³, whether it is awake, its lean and lip). A container's
+m³ counts only soil a bed has taken in; soil in a bucket stays loose grains. `tests/headless` calls it (`dump FILE`).
+
+### Loose soil
+
+Cut soil is grains, about a litre each (a bed's load: 0.83 kg a grain of sand, 1.05 of dirt). The site mirrors them
+for the CPU in a vector at `site + 0x4cb8` (begin, end), 0x30 bytes each: `float x, y, z` in the world, `float`
+velocity at `+0x10`, a `u32` at `+0x1c` that is 0 for a dead one, an `i32` at `+0x2c` whose sign bit says it sleeps
+(the dump's `mirror_alive` loop, `0x100b5ae44`). The autopilot counts the grains inside a bucket's outline to know
+what it holds. Grains collide with a bucket's real profile (`[bucket] profile` in the machine's toml), not a box:
+they lie on a sloping floor until it is steeper than the soil's repose (about 38 deg).
+
+### The excavator
+
+Joints: four floats in rad at `machine + 0x1284` (slew, boom, stick, bucket); the house's yaw is the machine's yaw
+minus the slew. Measured against `excavator.toml` with the test kit's `trace`: the boom's foot 0.31 m ahead of the
+slew's axis and 1.40 m above the machine's position, boom 6.00 m, stick 2.98 m; boom -45..65 deg, stick 35..165,
+bucket -40..120; 0.68 / 0.27 / 0.45 / 1.0 rad/s at full lever (slew, boom, stick, bucket). The stick's angle in the
+arm's plane is boom - stick; the bucket's floor (hinge to teeth) lies at that minus the bucket's angle minus 1.108
+rad; the teeth reach 0.23 m beyond the profile's edge. The arm's plane stands 0.22 m beside the slew's axis.
+
+What fills the bucket (grain counts, `tests/headless`): dragged with its floor raked 25 deg to the path, the bucket
+bulldozes a heap ahead of its edge and lifts out a fifth of it. Dragged with its floor along the path (a dustpan),
+the heap rides onto the floor; tipped back about its edge before it leaves the ground, then tucked in and curled
+shut at half speed (a fast curl flings the soil), it lifts 0.7 to 0.8 t of a 1.2 m³ cut. Tipped out at full speed
+the load flies past a hauler's bed; at a third of the lever, with the pin 0.3 m short of the bed's middle, all of
+it lands.
+
+### The wheel loader
+
+`large_loader.toml`. The machine's position and yaw are the rear body's; the front hinges 0.88 m ahead of it and
+its own middle is 1.32 m ahead of the hinge (axles 0.88 m behind the rear's middle and 0.44 m ahead of the front's,
+wheels 0.92 m, bends 40 deg: the least turn about 4.8 m). Steer in the record is the bend wanted (left > 0 turns
+the yaw down, as a hauler's). Its bucket is a machine of its own (`large_loader_2_bucket`), in the site's list of
+carried machines at `site + 0x10b88` (machine **begin, **end; `0x100b52584`), its carrier at `machine + 0xfe8`: its
+position is the bucket's back bottom corner, its forward the floor's direction (so with the tilt), its edge 1.36 m
+along that. Joints: floats in rad at `machine + 0x1354` (arms: -0.717 down, 0.767 up, 0.40 rad/s) and `+0x1358`
+(tilt: the floor's pitch to the body, 0 level, 0.785 curled back, -0.96 tipped out, 0.94 rad/s); lift > 0 raises,
+tilt > 0 curls back. Arms down and tilt 0 lay the floor on the ground, the edge 5.9 m ahead of the machine's
+position. Tipped out with the arms at 0.5 rad the edge is 2.3 m up, 2.3 m ahead of the front tyres: over a hauler's
+rail (1.6 m). Driven flat into a heap at 1.2 m/s it is full (3 to 6 m³ heaped) within a metre or two.
 
 ## Grade sticks and the dozer
 

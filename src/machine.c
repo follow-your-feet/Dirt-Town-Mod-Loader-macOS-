@@ -38,10 +38,14 @@ void ml_pose(uintptr_t m, double out[3]) {
     out[0] = p.x, out[1] = p.y, out[2] = p.z;
 }
 
-float ml_yaw(uintptr_t m) {
+void ml_forward(uintptr_t m, float out[3]) {
     Fwd f = ((Fwd(*)(uintptr_t))(*(void ***)m)[SLOT_FORWARD / 8])(m);
-    float v[4];
-    memcpy(v, &f, 16);
+    memcpy(out, &f, 12);
+}
+
+float ml_yaw(uintptr_t m) {
+    float v[3];
+    ml_forward(m, v);
     return atan2f(v[0], v[2]);
 }
 

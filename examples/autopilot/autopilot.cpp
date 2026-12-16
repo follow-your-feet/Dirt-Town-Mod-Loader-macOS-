@@ -34,9 +34,6 @@
 #define IN_THROTTLE 0x00     // -1..1, forward > 0
 #define IN_STEER 0x04        // -1..1, left > 0; on a hauler left turns the yaw down
 #define IN_LIFT 0x08         // the bed's tip on a hauler
-// TEST: a value a test sets in the environment
-static float pv(const char *name, float def) { const char *e = getenv(name); return e ? (float)atof(e) : def; }
-#define PV(name, def) ([] { static float v = pv(name, def); return v; }())
 
 #define IN_BRAKE 0x10
 #define IN_HANDBRAKE 0x14
@@ -45,7 +42,8 @@ static float pv(const char *name, float def) { const char *e = getenv(name); ret
 #define HAULER_PAYLOAD 0x13ac   // hauler: float, kg in the bed (the game's "hauler tip .. payload_kg" debug line)
 #define STEER_STATE ML_GAME_VALUE(0x1780, 0x17e0)   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
 #define STEER_CFG 0x1158     // hauler: -> its settings, steer_max_deg at +0x804
-#define MODE 0xca4       // machine: byte 0..2, saved with the site; a hauler takes its steering only at 2 (0x100234fe8)
+#define MODE 0xca4       // machine: its engine (0 off, 1 cranking, 2 running), saved with the site; a hauler takes its
+                         // steering only at 2 (0x100234fe8)
 #define SITE_HAULERS ML_GAME_VALUE(0x10ca8, 0x10ef0)    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
 #define SITE_EXCAVATORS ML_GAME_VALUE(0x10cc0, 0x10f08) // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
 #define SITE_LOADERS ML_GAME_VALUE(0x10b78, 0x10dc0)    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
@@ -109,6 +107,8 @@ enum { SPAWN, TO_LOAD, LOADING, TO_UNLOAD, TIPPING, DIGGING, GRADING };
 // a hauler at the load stick waited for, swung over its bed, tipped out.
 enum { D_PICK, D_READY, D_DRAG, D_CURL, D_LIFT, D_WAIT, D_SWING, D_DUMP, D_DONE };
 #define DIG_N 21   // a stroke's ground, sampled each DIG_DR from R_NEAR out
+struct Bed { float t, n, kg; };    // a hauler's bed, to whoever loads it: its t as the last bucket went in, that
+                                   // bucket's grains; t a grain
 struct Dig {
     int step, t, stall;             // ticks in the step; times the cut was raised for no headway
     float yaw, r0, r1;              // the stroke: its bearing from the machine, from r0 in to r1
@@ -116,11 +116,22 @@ struct Dig {
     float dz, up, vol, sr, t0;      // the cut raised by; the lean as it began; m³ cut so far; the nearest the edge
     float cr, ct, ey;               // the edge's reach, floor angle and height as the scoop began
     int in;                         // scooping: tipped in, now tucked in and curled shut
+    int n, nb;                      // grains in the bucket, lifted; buckets tipped out
+    Bed bed;
     float lr30, ly30, px, py;       // came; the hauler's t, tipping; the edge half a second ago; the pin, the cut done
 };
 // A dozer's grading: the push it works, as legs: each a line of points a metre apart, driven forward or backed up
 // (rev), the blade raised or (blade) its edge on bt there (NAN: on the ground, carrying what it has). Piles: where it
 // left spoil, to fill from later (ponytail: not saved; lost with a restart).
+enum { W_PICK, W_GO, W_FILL, W_CURL, W_BACK, W_WAIT, W_HAUL, W_DUMP, W_AWAY, W_DONE };
+struct Wl {                         // a wheel loader's cycle
+    int step, t, n;                 // ticks in the step; grains in the bucket as it was curled
+    uintptr_t bk;                   // its bucket (a machine of its own)
+    float ax, az, ux, uz;           // where it goes into the heap and which way; to a hauler: ux, uz from the bed to it
+    float sx, sz, t0, ti, still;    // where the step began; the hauler's t, tipping; throttle integral; s standing
+    int nb;                         // buckets tipped out
+    Bed bed;
+};
 #define MAX_BT 160
 struct GLeg { int n, rev, blade; float x[MAX_BT], z[MAX_BT], bt[MAX_BT]; };
 struct Pile { float x, z, base; };   // base: the ground there before
@@ -149,7 +160,9 @@ struct Drive {                                    // a machine working a job
     char status[96];
     int retry;                                      // plans made again, stuck short of the load stick
     float ow;                                       // s standing for a machine in the way
+    float vx, vz;                                   // m/s: its speed, smoothed
     Dig dg;                                         // a load job's excavator
+    Wl wl;                                          // a load job's wheel loader
     Grade gr;                                       // a grade job's dozer
 };
 
@@ -976,7 +989,12 @@ static void drive(Drive &d, uint8_t *in) {
     const Job &j = jobs[d.job];
     float lock, art = steer_now(d.m, &lock), x, z, y, dt = (float)g_dt;
     ref(d.m, &x, &z, &y);
-    float v = dxz(x, z, d.px, d.pz) / dt, yr = fabsf(wrap(y - d.py)) / dt;
+    // Its speed over a few ticks: standing with its steering working, the point shakes a few cm a tick (1.5 m/s
+    // read tick by tick, and a change of gear waits for it to stand).
+    float raw = dxz(x, z, d.px, d.pz) / dt, yr = fabsf(wrap(y - d.py)) / dt;
+    d.vx += ((x - d.px) / dt - d.vx) * 0.15f, d.vz += ((z - d.pz) / dt - d.vz) * 0.15f;
+    if (!isfinite(d.vx) || !isfinite(d.vz) || raw > 40) d.vx = d.vz = 0;   // placed anew
+    float v = hypotf(d.vx, d.vz);
     d.px = x, d.pz = z, d.py = y;
     if (lock > 0 && fabsf(art) > 0.9f * lock && v > 1 && yr > 0.01f) d.radius += (v / yr - d.radius) * 0.05f;
     float throttle = 0, steer = 0, brake = 1, lift = 0;
@@ -1168,8 +1186,8 @@ static void drive(Drive &d, uint8_t *in) {
             static int tick;   // ponytail: a line every 2 s while the network driving is new; drop once it is proven
             if (tick++ % 120 == 0)
                 ml_log("autopilot: %s at %.1f %.1f yaw %.2f, point %d of %d (%.1f %.1f%s), aim %.1f %.1f, err %.2f, "
-                       "steer %.2f, throttle %.2f, %.1f m/s, art %.2f, full lock turns %.1f m", j.name, x, z, y, d.i,
-                       d.np, d.path[d.i].x, d.path[d.i].z, rev ? " R" : "", tx, tz, err, steer, throttle, v, art, d.radius);
+                       "steer %.2f, throttle %.2f, %.1f m/s (raw %.1f), art %.2f, full lock turns %.1f m", j.name, x, z, y, d.i,
+                       d.np, d.path[d.i].x, d.path[d.i].z, rev ? " R" : "", tx, tz, err, steer, throttle, v, raw, art, d.radius);
         }
     } else if (!d.replan && (d.phase == TO_LOAD || d.phase == TO_UNLOAD)) arrived(d);   // planned where it stands
     if (d.phase == TO_LOAD) lift = -1;   // the bed down, all the way
@@ -1238,7 +1256,7 @@ static float dig_floor(const Job &j, float x, float z, float mx, float mz) {
 #define HINGE_F 1.75f
 #define BED_BACK 3.41f
 #define BED_RIM 1.6f
-static int hauler_at(int k, float bed[3], float *t) {
+static int hauler_at(int k, float bed[3], float *t, float *yaw = 0) {
     if (k < 0 || k >= nj || jobs[k].type != HAUL || jobs[k].paused) return 0;
     for (int i = 0; i < nd; i++) {
         const Drive &h = drives[i];
@@ -1247,9 +1265,31 @@ static int hauler_at(int k, float bed[3], float *t) {
         float lock, yf = ml_yaw(h.m), yr = wrap(yf + steer_now(h.m, &lock));
         bed[0] = (float)p.x - HINGE_F * sinf(yf) - BED_BACK * sinf(yr), bed[2] = (float)p.z - HINGE_F * cosf(yf) - BED_BACK * cosf(yr);
         bed[1] = (float)p.y + BED_RIM, *t = payload_t(h.m);
+        if (yaw) *yaw = yr;
         return 1;
     }
     return 0;
+}
+
+// A bed can be full long before it weighs what its job asks (sand is light): full is the bed that would not hold
+// most of the next bucket (BED_L, by the weight a grain has shown to have), or that took less than half of the last
+// one. Its hauler is then sent off as if it had its load. Asked as the next bucket is about to go in (the last one
+// has settled by then): t the bed's load now, n this bucket's grains.
+#define BED_L 11000.0f    // grains (about a litre each) a hauler's bed holds, heaped (ponytail: hauler.toml's bed;
+                          // another bed is found full by what it no longer takes)
+#define GRAIN_T 0.0009f   // t a grain of soil, until a bucket has shown it: 0.83 kg of sand, 1.05 kg of dirt
+static bool bed_full(int k, float t, int n, Bed *b) {
+    if (!(b->kg > 0)) b->kg = GRAIN_T;
+    if (b->n > 500 && b->t < 0.3f && t > b->t) b->kg = clampf((t - b->t) / b->n, 0.0005f, 0.0015f);   // into an empty bed: all of it
+    bool full = (b->n > 250 && t > b->t - 0.5f && t - b->t < 0.5f * b->n * b->kg) || t / b->kg + 0.6f * n > BED_L;
+    b->t = t, b->n = full ? 0 : n;
+    for (int i = 0; full && i < nd; i++) {
+        Drive &h = drives[i];
+        if (h.job != k || !h.m || h.phase != LOADING || h.leave) continue;
+        h.leave = LEAVE_TICKS;
+        ml_log("autopilot: %s: its bed takes no more at %.1f t, it leaves", jobs[k].name, t);
+    }
+    return full;
 }
 
 #define R_NEAR 3.75f    // m from the slew's axis: the edge no nearer (its tracks)
@@ -1281,20 +1321,21 @@ static const int IN_ARM[4] = {IN_SLEW, IN_LIFT, IN_REACH, IN_TILT};
 
 #define T_ENTER -2.2f    // rad: the bucket's floor going in (0 level and away from the machine, -pi/2 down)
 #define T_DRAG -2.85f    // dragged in: 17 deg under level, the teeth toward the machine
-#define RAKE PV("AP_RAKE", 0.0f)        // rad: the bucket's floor turned this far toward its mouth from the way its edge moves
+#define RAKE 0.0f        // rad: the bucket's floor turned this far toward its mouth from the way its edge moves (none:
+                         // raked, it pushes a heap ahead of its edge and lifts out a fifth of it; flat, the heap rides in)
 #define ENTER_SLOPE 0.8f // the edge goes in down this slope
-#define T_IN PV("AP_TIN", -3.55f)   // TEST rad: the bucket's floor tipped in this far, the soil on its front slides to its back
-#define SCOOP PV("AP_SCOOP", 0.4f)       // TEST m: the last of a stroke, scooped
-#define T_CARRY PV("AP_TC", -4.45f)   // curled shut, its mouth up
+#define T_IN -3.55f      // rad: the bucket's floor tipped in this far about its edge, the soil on its front slides to its back
+#define SCOOP 0.4f       // m: a stroke ends this far out from its near end, the rest of the way the bucket tips in
+#define T_CARRY -4.45f   // rad: curled shut, its mouth up
 #define K_DUMP -0.55f    // rad, the bucket's joint: open, tipped out
-static float CUT = getenv("AP_CUT") ? (float)atof(getenv("AP_CUT")) : 0.45f;   // TEST m: how deep a stroke cuts below the ground as it lay
-#define BUCKET_M3 PV("AP_M3", 2.0f)   // m³: a bucket full (ponytail: from its drawing, 1.4 m wide)
+#define CUT 0.45f        // m: how deep a stroke cuts below the ground as it lay
+#define BUCKET_M3 2.0f   // m³: a bucket full (ponytail: from its drawing, 1.4 m wide)
 #define BUCKET_W 1.4f
 #define LEAN 0.04f       // rad: leaning this much further than as the stroke began, the cut is raised; twice, given up
-#define OVER_BED PV("AP_OB", 2.9f)    // m: the pin above the bed's rail, swinging over it and tipping (the edge passes 2.3 m below)
-static float BED_PAST = getenv("AP_PAST") ? (float)atof(getenv("AP_PAST")) : -0.3f;   // TEST m: the pin past the bed's middle, tipping
-static float DUMP_LEVER = getenv("AP_DUMPV") ? (float)atof(getenv("AP_DUMPV")) : 0.35f;   // TEST the bucket's lever tipping out
-#define R_CARRY PV("AP_RC", 4.8f)     // m: the pin from the slew's axis, the bucket carried
+#define OVER_BED 2.9f    // m: the pin above the bed's rail, swinging over it and tipping (the edge passes 2.3 m below)
+#define BED_PAST -0.3f   // m: the pin past the bed's middle, tipping (short of it: the load slides out forward)
+#define DUMP_LEVER 0.35f // the bucket's lever tipping out: faster, it throws its load past the bed
+#define R_CARRY 4.8f     // m: the pin from the slew's axis, the bucket carried
 
 // Whether the arm can hold its edge r from the slew's axis and h above the machine's position, the bucket's floor at ta.
 static int arm_reach(float r, float h, float ta) {
@@ -1323,6 +1364,7 @@ static int dig_pick(const Job &j, float mx, float my, float mz, float pref, Dig 
                       arm_reach(r, cy[i] - my, r0 ? T_DRAG : T_ENTER);
             float above = g0[i] - fl;
             if (!r0 && ok && above > DIG_TOL) r0 = r;
+            if (r0 && !ok && r0 - r < 0.75f) { r0 = 0, vol = 0, top = 0; continue; }   // no stroke from out there: nearer
             if (r0 && !ok) { r1 = r + DIG_DR; continue; }
             if (r0) vol += fminf(above, CUT) > 0 ? fminf(above, CUT) * DIG_DR * BUCKET_W : 0, top = fmaxf(top, above);
         }
@@ -1456,7 +1498,9 @@ static void dig(Drive &d, uint8_t *in) {
     };
     auto next = [&](int step) { g.step = step, g.t = 0; };
     float bed[3], tl, s = g.t * (float)g_dt;
-    int have = hauler_at(j.target, bed, &tl);
+    float byaw = 0;
+    int have = hauler_at(j.target, bed, &tl, &byaw);
+    if (have) bed[0] += (g.nb % 3 - 1) * 1.1f * sinf(byaw), bed[2] += (g.nb % 3 - 1) * 1.1f * cosf(byaw);   // along the bed, bucket by bucket
     float over = (have ? bed[1] : my + BED_RIM) + OVER_BED;   // the pin's height carrying
     if (d.phase != DIGGING || j.paused || !sane) {
         if (!sane) snprintf(d.status, sizeof d.status, "its arm reads wrong");
@@ -1488,20 +1532,6 @@ static void dig(Drive &d, uint8_t *in) {
             snprintf(d.status, sizeof d.status, "to its next cut");
             if ((e < 0.03f && hypotf(lr - r, ly - y) < 0.2f && fabsf(teeth - ta) < 0.15f) || s > 25)
                 g.up = lean, g.sr = lr, g.lr30 = lr, g.ly30 = ly, next(D_DRAG);
-        } else if (g.step == D_DRAG && getenv("AP_EXP")) {   // TEST: levers held, the edge traced
-            static float e[8]; static int ph, still; static float ly0;
-            if (g.t == 1) sscanf(getenv("AP_EXP"), "%f,%f,%f,%f,%f,%f", &e[0], &e[1], &e[2], &e[3], &e[4], &e[5]), ph = 0, still = 0, ly0 = ly;
-            if (ph == 0) {   // teeth to e[0], then down until it stands
-                if (fabsf(teeth - e[0]) > 0.03f && g.t < 200) edge_to(lr, ly, e[0], 0.5f);
-                else { cmd[1] = -0.4f; if (lean > 0.006f || ly < ground(mx + sinf(house) * lr, mz + cosf(house) * lr, 0) + 0.03f || g.t > 400) ph = 1, g.t = 1000; }
-            } else if (g.t < 1000 + (int)e[4] && e[5] != 0) {   // along the floor less e[5] rad, the floor kept at e[0]
-                float dv = e[0] - e[5];
-                edge_to(lr + 0.6f * cosf(dv), ly + 0.6f * sinf(dv), e[0], e[1]);
-            } else if (g.t < 1000 + (int)e[4]) cmd[1] = e[1], cmd[2] = e[2], cmd[3] = e[3];
-            else g.t = 1000 + (int)e[4];
-            if (g.t % 60 == 0) { const uint8_t *q = (const uint8_t *)d.m; float hy; memcpy(&hy, q + GRADE_HOLD + 4, 4);
-                ml_log("exp: mode %d hold %d y %.2f bytes %02x %02x %02x %02x", q[MODE], q[GRADE_HOLD], hy, q[GRADE_HOLD+1], q[GRADE_HOLD+2], q[GRADE_HOLD+3], q[GRADE_HOLD-1]); }
-            if (g.t % 6 == 0) ml_log("exp: ph %d t %d tip %.2f %.3f behind %.3f ground %.3f teeth %.2f j %.2f %.2f %.2f lean %.3f cmd %.2f %.2f %.2f", ph, g.t, lr, ly, ground(mx + sinf(house) * (lr + 0.7f), mz + cosf(house) * (lr + 0.7f), 0), ground(mx + sinf(house) * lr, mz + cosf(house) * lr, 0), teeth, jn[1], jn[2], jn[3], lean, cmd[1], cmd[2], cmd[3]);
         } else if (g.step == D_DRAG) {
             // dragged in along the path; leaning further than as it began (its tracks lifting) or no headway (the
             // ground too hard for this depth), the cut raised; a lot, given up
@@ -1510,8 +1540,8 @@ static void dig(Drive &d, uint8_t *in) {
             // ground does not give way to: a tool's face meets at most the material's cut, its back the bearing)
             float q = fmaxf(g.r1, lr - 0.6f), depth = dig_at(g.g0, lr) - ly, dir = atan2f(path(q) - ly, q - lr);
             if (dir > 0) dir -= 2 * (float)M_PI;
-            ta = clampf(dir + RAKE, PV("AP_TLO", -3.3f), -1.75f);
-            dir = fminf(dir, teeth - PV("AP_CLR", 0.0f));
+            ta = clampf(dir + RAKE, -3.3f, -1.75f);
+            dir = fminf(dir, teeth - 0.0f);
             slew_to(g.yaw, true);
             edge_to(lr + 0.6f * cosf(dir), ly + 0.6f * sinf(dir), ta, 0.9f);
             if (g.sr > lr) g.vol += (g.sr - lr) * BUCKET_W * clampf(depth, 0, 1), g.sr = lr;
@@ -1532,16 +1562,16 @@ static void dig(Drive &d, uint8_t *in) {
             // through the edge), where it slides only once that plate is steeper than the soil's repose. Lifted
             // as it lies, most of the heap falls off the edge. So the bucket is first turned about its edge, the
             // edge staying low under the heap, until the heap has slid to its back
-            float ta2 = fmaxf(T_IN, g.ct - PV("AP_WC", 0.5f) * s), f = clampf((g.ct - teeth) / (g.ct - T_IN), 0, 1);
+            float ta2 = fmaxf(T_IN, g.ct - 0.5f * s), f = clampf((g.ct - teeth) / (g.ct - T_IN), 0, 1);
             slew_to(g.yaw, true);
-            edge_to(g.cr - PV("AP_ADV", 0.3f) * f, g.ey + PV("AP_RISE", 0.35f) * f, ta2, 0.5f);
+            edge_to(g.cr - 0.3f * f, g.ey + 0.35f * f, ta2, 0.5f);
             if (lean - g.up > LEAN / 3 && cmd[1] < 0) cmd[1] = 0;
             snprintf(d.status, sizeof d.status, "scooping");
             if (teeth < T_IN + 0.05f || s > 6) g.in = 1, g.px = pr, g.py = py, g.t = 0;
         } else if (g.step == D_CURL) {   // tucked in: curled shut, the stick drawn in upright, the pin rising a little
-            float rt = fminf(g.px, PV("AP_RT", 4.8f));
-            pin_to(rt, g.py + PV("AP_TUP", 0.5f), carry(), PV("AP_TV", 0.5f));
-            cmd[3] = fminf(cmd[3], PV("AP_WC2", 0.6f) / RATE[3]);
+            float rt = fminf(g.px, 4.8f);
+            pin_to(rt, g.py + 0.5f, carry(), 0.5f);
+            cmd[3] = fminf(cmd[3], 0.6f / RATE[3]);
             snprintf(d.status, sizeof d.status, "scooping");
             if ((jn[3] > fminf(carry(), JMAX[3]) - 0.06f && pr < rt + 0.2f) || s > 8) {
                 ml_log("autopilot: %s: a cut %.1f to %.1f m out, %.2f m³, raised %.2f m, %d stalls", j.name, g.r0, g.cr, g.vol, g.dz, g.stall);
@@ -1549,8 +1579,8 @@ static void dig(Drive &d, uint8_t *in) {
             }
         } else if (g.step == D_LIFT) {   // up, the bucket kept level
             pin_to(R_CARRY, over, carry(), 1.0f);
-            if (py > under() + 2.2f || s > 8) ml_log("autopilot: %s: the bucket holds %d grains", j.name, bucket_grains(g_site, mx, mz, house, lr, ly, teeth, 0.5f));   // TEST
-            if (py > under() + 2.2f || s > 8) next(g.vol < (getenv("AP_MINVOL") ? atof(getenv("AP_MINVOL")) : 0.25f) ? D_PICK : D_WAIT);
+            if (py > under() + 2.2f || s > 8) g.n = bucket_grains(g_site, mx, mz, house, lr, ly, teeth, 0.5f);
+            if (py > under() + 2.2f || s > 8) next(g.n < 150 ? D_PICK : D_WAIT);
         } else if (g.step == D_WAIT) {   // the bucket full, until a hauler stands at the load stick
             snprintf(d.status, sizeof d.status, "bucket full: waiting for a hauler at %s's load stick",
                      j.target >= 0 && j.target < nj ? jobs[j.target].name : "?");
@@ -1566,39 +1596,23 @@ static void dig(Drive &d, uint8_t *in) {
                 float e = slew_to(atan2f(bed[0] - mx, bed[2] - mz), py > over - 0.6f);
                 pin_to(e > 0.5f ? R_CARRY : rb, over, carry(), 1.0f);
                 snprintf(d.status, sizeof d.status, "loading the hauler, %.1f t", tl);
-                if ((e < 0.04f && fabsf(pr - rb) < 0.3f && py > over - 0.3f) || s > 20) g.t0 = tl, next(D_DUMP);
+                if ((e < 0.04f && fabsf(pr - rb) < 0.3f && py > over - 0.3f) || s > 20) {
+                    if (bed_full(j.target, tl, g.n, &g.bed)) next(D_WAIT);
+                    else g.t0 = tl, next(D_DUMP);
+                }
             }
         } else if (g.step == D_DUMP) {   // held over the bed, tipped out
             pin_to(pr, over, K_DUMP, 0.5f);
             cmd[3] = fmaxf(cmd[3], -DUMP_LEVER);   // slowly: tipped out fast, the bucket throws its load past the bed
             if (have) slew_to(atan2f(bed[0] - mx, bed[2] - mz), true);
             if ((jn[3] < K_DUMP + 0.1f && s > 2.2f) || s > 12) {
-                ml_log("autopilot: %s: a bucket into the hauler, %.1f t then %.1f t (cut %.2f m³)", j.name, g.t0, have ? tl : -1.0f, g.vol);
-                next(D_PICK);
+                ml_log("autopilot: %s: a bucket of %d l into the hauler, %.1f t then %.1f t", j.name, g.n, g.t0, have ? tl : -1.0f);
+                g.nb++, next(D_PICK);
             }
         }
         (void)sx, (void)cx;
-        static int dbg = getenv("AP_DIGDBG") ? 1 : 0;   // a test's trace
-        if (dbg && g.t % 15 == 0 && getenv("AP_GRAINS") && g.step >= D_DRAG && g.step <= D_LIFT) {   // TEST: the grains in the arm's plane
-            static int nf;
-            char fn[300];
-            snprintf(fn, sizeof fn, "%s/g%03d.txt", getenv("AP_GRAINS"), nf++);
-            if (FILE *f = fopen(fn, "w")) {
-                fprintf(f, "T %d %d %f %f %f %f %f\n", g.step, g.t, lr, ly, teeth, pr, py);
-                for (float r = 3; r < 9.5f; r += 0.125f) fprintf(f, "H %f %f\n", r, ground(mx + sinf(house) * r, mz + cosf(house) * r, 0));
-                const uint8_t *b = *(const uint8_t **)(g_site + SITE_GRAINS), *e = *(const uint8_t **)(g_site + SITE_GRAINS + 8);
-                for (; b < e; b += 0x30) {
-                    float q[3];
-                    uint32_t alive;
-                    memcpy(q, b, 12), memcpy(&alive, b + 0x1c, 4);
-                    float dx = q[0] - mx, dz = q[2] - mz;
-                    if (alive) fprintf(f, "G %f %f %f\n", dx * sinf(house) + dz * cosf(house), q[1], dx * cosf(house) - dz * sinf(house));
-                }
-                fclose(f);
-            }
-        }
+        static int dbg = getenv("AP_DIGDBG") ? 1 : 0;   // AP_DIGDBG=1: a trace in the log (tests/headless)
         if (dbg && g.t % 15 == 0)
-            ml_log("dig: in %d heap %d", bucket_grains(g_site, mx, mz, house, lr, ly, teeth, 0), bucket_grains(g_site, mx, mz, house, lr, ly, teeth, 0.5f)),
             ml_log("dig: step %d t %d yaw %.2f house %.2f r0 %.2f r1 %.2f lip %.2f %.2f (ground %.2f, path %.2f, ta %.2f) pin %.2f %.2f teeth %.2f j %.2f %.2f %.2f dz %.2f vol %.2f lean %.3f cmd %.2f %.2f %.2f %.2f",
                    g.step, g.t, g.yaw, house, g.r0, g.r1, lr, ly, ground(mx + sinf(house) * lr, mz + cosf(house) * lr, 0), path(lr), ta, pr, py, teeth, jn[1], jn[2], jn[3], g.dz, g.vol, lean, cmd[0], cmd[1], cmd[2], cmd[3]);
     }
@@ -1606,6 +1620,216 @@ static void dig(Drive &d, uint8_t *in) {
     float zero = 0;   // it stands: no tracks, no brakes worked (a press would toggle the parking brake)
     memcpy(in + IN_THROTTLE, &zero, 4), memcpy(in + IN_TRACK_L, &zero, 4), memcpy(in + IN_TRACK_R, &zero, 4);
     memcpy(in + IN_BRAKE, &zero, 4), memcpy(in + IN_HANDBRAKE, &zero, 4);
+}
+
+// ---- loading: a wheel loader takes what stands above a load job's level into the haulers ----
+
+// As an operator works a heap: straight at it with the bucket flat on the ground, in until the bucket is full, the
+// bucket curled back and lifted a little, backed out turning, forward to the hauler's side with the arms going up,
+// tipped out over the bed, backed away turning toward the heap again (the "V" of a loading cycle).
+// large_loader.toml: its two halves hinge 0.88 m ahead of the rear's middle (the machine's position) and 1.32 m
+// behind the front's; the axles 0.88 m behind and 0.44 m ahead of those; it bends 40 deg; the arms 3.14 m.
+#define SITE_TOOLS 0x10b88   // site: the machines another carries (buckets), machine **begin, **end (0x100b52584); each has
+#define CARRIER 0xfe8        // machine: -> the machine carrying it
+#define WL_LIFT 0x1354       // wheel loader: float rad, its arms (-0.717 down, 0.767 up), then its bucket's tilt (0 its
+#define WL_TILT 0x1358       // floor level, 0.785 curled back, -0.96 tipped out); lift > 0 and tilt > 0 raise and curl
+#define WL_LIP 1.36f         // m: the bucket's edge ahead of the bucket's own position, along its floor
+#define WL_REAR 0.88f
+#define WL_FRONT 1.76f       // m: the front axle ahead of the hinge
+#define WL_LOCK 0.698f       // rad
+#define WL_TOL 0.15f         // m: ground this far above the level is taken
+#define WL_FULL 2800   // grains: a bucket full (its box holds 3.3 m³)
+#define WL_PEN 3.0f     // m: into the heap at most
+#define WL_UP 0.52f      // rad: the arms tipping out over a bed (its edge 0.7 m over the rail)
+#define WL_OVER 0.5f   // m: the edge short of the bed's middle, tipping
+
+static uintptr_t carried(uintptr_t m) {
+    uintptr_t *p = g_site ? *(uintptr_t **)(g_site + SITE_TOOLS) : 0, *e = g_site ? *(uintptr_t **)(g_site + SITE_TOOLS + 8) : 0;
+    for (; p && p < e && e - p < 4096; p++)
+        if (*p && *(uintptr_t *)(*p + CARRIER) == m) return *p;
+    return 0;
+}
+
+// The grains in a loader's bucket: over its floor (from its position 1.4 m along f), between its sides.
+static int wl_grains(const Pose &b, const float f[3]) {
+    const uint8_t *p = g_site ? *(const uint8_t **)(g_site + SITE_GRAINS) : 0, *e = g_site ? *(const uint8_t **)(g_site + SITE_GRAINS + 8) : 0;
+    float hl = hypotf(f[0], f[2]);
+    if (!p || e < p || e - p > 0x30 * 2000000 || hl < 0.1f) return 0;
+    float hx = f[0] / hl, hz = f[2] / hl;
+    int n = 0;
+    for (; p < e; p += 0x30) {
+        float q[3];
+        uint32_t alive;
+        memcpy(q, p, 12), memcpy(&alive, p + 0x1c, 4);
+        if (!alive) continue;
+        float x = q[0] - (float)b.x, y = q[1] - (float)b.y, z = q[2] - (float)b.z;
+        float along = x * f[0] + y * f[1] + z * f[2], up = -f[1] * (x * hx + z * hz) + hl * y;
+        n += along > -0.2f && along < 1.5f && up > -0.1f && up < 1.8f && fabsf(x * hz - z * hx) < 1.5f;
+    }
+    return n;
+}
+
+// The nearest ground of the area above its level, from x, z heading yaw (a turn counts as 4 m a rad). 0 none.
+static int wl_pick(const Job &j, float x, float z, float yaw, float *ax, float *az) {
+    float x0 = 1e9f, z0 = 1e9f, x1 = -1e9f, z1 = -1e9f, best = 1e9f;
+    for (int i = 0; i < j.na; i++)
+        x0 = fminf(x0, j.area[i][0]), x1 = fmaxf(x1, j.area[i][0]), z0 = fminf(z0, j.area[i][2]), z1 = fmaxf(z1, j.area[i][2]);
+    if (j.na < 3 || (x1 - x0) * (z1 - z0) > 250000) return 0;
+    for (float cz = z0 + 0.25f; cz < z1; cz += 0.5f)
+        for (float cx = x0 + 0.25f; cx < x1; cx += 0.5f) {
+            if (!in_area(j, cx, cz) || ground(cx, cz, NAN) - level_at(j, cx, cz) < WL_TOL) continue;
+            float c = dxz(cx, cz, x, z) + 4 * fabsf(wrap(atan2f(cx - x, cz - z) - yaw));
+            if (c < best) best = c, *ax = cx, *az = cz;
+        }
+    return best < 1e9f;
+}
+
+static void wload(Drive &d, uint8_t *in) {
+    const Job &j = jobs[d.job];
+    Wl &w = d.wl;
+    float throttle = 0, steer = 0, brake = 1, lift = 0, tilt = 0, dt = (float)g_dt, s = w.t * dt;
+    w.bk = carried(d.m);
+    Pose r = pose(d.m), b = r;
+    float f[3] = {0, 0, 1}, yr = ml_yaw(d.m);
+    if (w.bk) b = pose(w.bk), ml_forward(w.bk, f);
+    float yf = atan2f(f[0], f[2]), rx = (float)r.x, rz = (float)r.z;
+    float hx = rx + WL_REAR * sinf(yr), hz = rz + WL_REAR * cosf(yr);                     // the hinge
+    float fax = hx + WL_FRONT * sinf(yf), faz = hz + WL_FRONT * cosf(yf);                 // the front axle
+    float lx = (float)b.x + WL_LIP * f[0], lz = (float)b.z + WL_LIP * f[2];               // the bucket's edge
+    float v = ((rx - d.px) * sinf(yr) + (rz - d.pz) * cosf(yr)) / dt;                     // forward > 0
+    d.px = rx, d.pz = rz;
+    float la = *(float *)(d.m + WL_LIFT), ta = *(float *)(d.m + WL_TILT), gb = ground((float)b.x, (float)b.z, (float)r.y - 1.2f);
+    bool sane = w.bk && isfinite(yf) && isfinite(la) && isfinite(ta) && fabsf(v) < 30;
+    auto next = [&](int step) { w.step = step, w.t = 0, w.still = 0, w.sx = fax, w.sz = faz; };
+    // the speed wanted (backing < 0)
+    auto speed = [&](float want) {
+        float e = want - v;
+        w.ti = clampf(w.ti + 0.5f * e * dt, -1, 1);
+        throttle = clampf(0.4f * e + w.ti, -1, 1), brake = 0;
+        if (want == 0 || v * want < -0.3f || fabsf(v) > fabsf(want) + 0.6f) throttle = 0, w.ti = 0, brake = want == 0 ? 1 : 0.6f;
+    };
+    // forward, its front toward x, z; backing, its front turned toward x, z
+    auto go = [&](float x, float z, float want) {
+        float err = wrap(atan2f(x - fax, z - faz) - yf), dist = fmaxf(dxz(x, z, fax, faz), 2.5f);
+        steer = clampf(-2 * atanf(WL_FRONT * 2 * sinf(err) / dist) / WL_LOCK * 1.5f, -1, 1);
+        speed(fabsf(err) > 0.7f ? fminf(want, 1.2f) : want);
+        return err;
+    };
+    auto back = [&](float x, float z, float want) {
+        float err = wrap(atan2f(x - fax, z - faz) - yf);
+        steer = dxz(fax, faz, w.sx, w.sz) < 1.5f ? 0 : clampf(2.5f * err, -1, 1);   // straight out first
+        speed(-want);
+        return err;
+    };
+    // the arms: the bucket's own place h over the ground under it, or the arms at an angle; the bucket's tilt
+    auto arms_h = [&](float h) { lift = clampf(3 * (gb + h - (float)b.y), -1, 1); };
+    auto arms_a = [&](float a) { lift = clampf(5 * (a - la), -1, 1); };
+    auto tilt_to = [&](float a) { tilt = clampf(5 * (a - ta), -1, 1); };
+    float bed[3], tl, byaw = 0;
+    int have = hauler_at(j.target, bed, &tl, &byaw);
+    if (have) bed[0] += (w.nb % 2 - 0.5f) * 1.1f * sinf(byaw), bed[2] += (w.nb % 2 - 0.5f) * 1.1f * cosf(byaw);   // along the bed, bucket by bucket
+    if (d.phase != DIGGING || j.paused || !sane) {
+        if (!w.bk) snprintf(d.status, sizeof d.status, "it carries no bucket");
+        else if (!sane) snprintf(d.status, sizeof d.status, "its arms read wrong");
+        w.ti = 0;
+    } else if (w.step == W_PICK) {
+        float ax, az;
+        if (!wl_pick(j, fax, faz, yf, &ax, &az)) {
+            ml_log("autopilot: %s: the area is down to its sticks' marks", j.name);
+            next(W_DONE);
+        } else {
+            float dist = dxz(ax, az, fax, faz), err = wrap(atan2f(ax - fax, az - faz) - yf);
+            w.ax = ax, w.az = az;
+            if (dist < 5 || fabsf(err) > 0.8f) next(W_AWAY);   // no room to come at it straight: back first
+            else w.ux = (ax - fax) / dist, w.uz = (az - faz) / dist, next(W_GO);
+        }
+    } else if (w.step == W_GO) {   // at the heap, the bucket coming down flat
+        float to = (lx - w.ax) * w.ux + (lz - w.az) * w.uz;
+        float err = go(w.ax + 6 * w.ux, w.az + 6 * w.uz, to < -5 ? 3.0f : 1.5f);
+        arms_h(level_at(j, (float)b.x, (float)b.z) - gb + 0.05f), tilt_to(0);
+        snprintf(d.status, sizeof d.status, "to the heap");
+        if (to > -0.3f) next(W_FILL), w.sx = lx, w.sz = lz, w.n = 0;
+        else if ((fabsf(err) > 1.2f && to > -4) || s > 40) next(W_AWAY);
+    } else if (w.step == W_FILL) {   // into it, until the bucket is full or it gets no further
+        float in_m = (lx - w.sx) * w.ux + (lz - w.sz) * w.uz;
+        go(w.ax + 9 * w.ux, w.az + 9 * w.uz, 1.2f);
+        arms_h(level_at(j, (float)b.x, (float)b.z) - gb + 0.05f), tilt_to(0);
+        w.still = fabsf(v) < 0.15f ? w.still + dt : 0;
+        if (w.t % 10 == 0) w.n = wl_grains(b, f);
+        snprintf(d.status, sizeof d.status, "filling the bucket, %d l", w.n);
+        if (w.n >= WL_FULL || in_m > WL_PEN || w.still > 0.8f || s > 15) next(W_CURL);
+    } else if (w.step == W_CURL) {   // curled back and lifted a little, still pushing at first
+        tilt = 1, arms_h(0.6f);
+        if (s < 1.0f) speed(0.6f);
+        snprintf(d.status, sizeof d.status, "filling the bucket");
+        if (ta > 0.72f || s > 4) {
+            w.n = wl_grains(b, f);
+            ml_log("autopilot: %s: %d l in the bucket, %.1f m into the heap", j.name, w.n, dxz(lx, lz, w.ax, w.az));
+            next(w.n < 100 ? W_AWAY : W_BACK);
+        }
+    } else if (w.step == W_BACK) {   // backed out, its front turning toward the hauler's side
+        float px = have ? bed[0] : fax, pz = have ? bed[2] : faz, away = dxz(fax, faz, w.sx, w.sz);
+        if (have) {
+            float nx = cosf(byaw), nz = -sinf(byaw), side = (fax - bed[0]) * nx + (faz - bed[2]) * nz < 0 ? -1.0f : 1.0f;
+            px += side * nx * 7, pz += side * nz * 7;
+        }
+        float err = back(px, pz, 2.0f);
+        arms_h(0.6f), tilt_to(0.785f);
+        snprintf(d.status, sizeof d.status, "backing out, %d l in the bucket", w.n);
+        if ((away > 6 && (!have || fabsf(err) < 0.4f)) || away > 13 || s > 20) next(have ? W_HAUL : W_WAIT), w.ux = w.uz = 0;
+    } else if (w.step == W_WAIT) {
+        snprintf(d.status, sizeof d.status, "bucket full: waiting for a hauler at %s's load stick",
+                 j.target >= 0 && j.target < nj ? jobs[j.target].name : "?");
+        arms_h(0.6f), tilt_to(0.785f);
+        if (have) next(W_HAUL), w.ux = w.uz = 0;
+    } else if (w.step == W_HAUL) {   // square at the bed's side, the arms up before the bucket is over the rail
+        if (!have) next(W_WAIT);
+        else {
+            if (w.ux == 0 && w.uz == 0) {   // the side it comes from: kept
+                float nx = cosf(byaw), nz = -sinf(byaw), side = (fax - bed[0]) * nx + (faz - bed[2]) * nz < 0 ? -1.0f : 1.0f;
+                w.ux = side * nx, w.uz = side * nz;
+            }
+            float sf = (fax - bed[0]) * w.ux + (faz - bed[2]) * w.uz, sl = (lx - bed[0]) * w.ux + (lz - bed[2]) * w.uz;
+            float carrot = fmaxf(sf - 4, 0);
+            bool up = la > WL_UP - 0.06f;
+            go(bed[0] + w.ux * carrot, bed[2] + w.uz * carrot, sl > 6 ? 2.5f : sl > 3.4f || up ? 0.8f : 0);
+            if (sl < 3.4f && !up) speed(0);   // not under way to the rail with the bucket low
+            if (sl < 10) arms_a(WL_UP); else arms_h(0.6f);
+            tilt_to(0.785f);
+            snprintf(d.status, sizeof d.status, "loading the hauler, %.1f t", tl);
+            if (sl < WL_OVER || sf < 3.0f || s > 60) {
+                if (bed_full(j.target, tl, w.n, &w.bed)) next(W_BACK);
+                else w.t0 = tl, next(W_DUMP);
+            }
+        }
+    } else if (w.step == W_DUMP) {   // tipped out, standing
+        arms_a(WL_UP), tilt = s < 4.5f ? -0.5f : 0;   // slowly: tipped out fast, the load flies over the bed
+        if (s > 5.0f) {
+            ml_log("autopilot: %s: a bucket of %d l into the hauler, %.1f t then %.1f t", j.name, w.n, w.t0, have ? tl : -1.0f);
+            w.nb++, next(W_AWAY);
+        }
+    } else if (w.step == W_AWAY) {   // backed away, its front turning toward the heap; the bucket level again, low
+        float ax = w.ax, az = w.az, away = dxz(fax, faz, w.sx, w.sz);
+        if (w.t % 60 == 0 && !wl_pick(j, fax, faz, yf, &w.ax, &w.az)) w.ax = ax, w.az = az;
+        float err = back(w.ax, w.az, 2.0f);
+        if (away > 2) arms_h(0.5f), tilt_to(0);
+        else arms_a(la), tilt_to(0.3f);   // clear of the bed first
+        snprintf(d.status, sizeof d.status, "backing");
+        if ((away > 6 && fabsf(err) < 0.5f) || away > 13 || s > 20) next(W_PICK);
+    } else {   // W_DONE: looks again now and then
+        snprintf(d.status, sizeof d.status, "done: the area is down to its sticks' marks");
+        arms_h(0.4f), tilt_to(0);
+        float ax, az;
+        if (w.t % 300 == 299 && wl_pick(j, fax, faz, yf, &ax, &az)) next(W_PICK);
+    }
+    w.t++;
+    float zero = 0;   // ponytail: nothing looks out for a machine or someone in its way, as the haulers' driving does
+    memcpy(in + IN_THROTTLE, &throttle, 4), memcpy(in + IN_STEER, &steer, 4), memcpy(in + IN_LIFT, &lift, 4);
+    memcpy(in + IN_TILT, &tilt, 4), memcpy(in + IN_BRAKE, &brake, 4), memcpy(in + IN_HANDBRAKE, &zero, 4);
+    static int dbg = getenv("AP_DIGDBG") ? 1 : 0;   // AP_DIGDBG=1: a trace in the log (tests/headless)
+    if (dbg && w.t % 30 == 0)
+        ml_log("wl: step %d t %d front %.1f %.1f yaw %.2f %.2f v %.2f lip %.1f %.1f bucket y %.2f (ground %.2f) lift %.2f tilt %.2f n %d cmd thr %.2f st %.2f br %.1f lift %.2f tilt %.2f",
+               w.step, w.t, fax, faz, yr, yf, v, lx, lz, b.y, gb, la, ta, w.n, throttle, steer, brake, lift, tilt);
 }
 
 // ---- grading: a dozer cuts and fills the ground to the game's own grade sticks ----
@@ -2098,15 +2322,16 @@ static uint64_t step_hook(void *m, void *ctx, void *input, double dt) {
             memcpy(in, input, IN_SIZE);
             neutral(in);   // the step's copy may be of the record the last tick's levers went into
             int type = jobs[drives[i].job].type;
-            if (type == LOAD) dig(drives[i], in);
+            if (type == LOAD && mtype((uintptr_t)m) == M_LOADER) wload(drives[i], in);
+            else if (type == LOAD) dig(drives[i], in);
             else if (type == GRADE) grade(drives[i], in);
             else drive(drives[i], in);
             hold((uintptr_t)m, in);
             uint8_t *mode = (uint8_t *)m + MODE, was = *mode, *hold = (uint8_t *)m + GRADE_HOLD, held = *hold;
-            *mode = getenv("AP_MODE") ? atoi(getenv("AP_MODE")) : 2;   // steering taken (docs: a hauler's steering)
+            *mode = 2;   // the engine running: a hauler takes its steering only then (docs)
             if (type == GRADE) *hold = 0;   // the game's own grade hold (on at mode 2) would fight for the blade
             uint64_t r = orig(m, ctx, in, dt);
-            if (*mode == 2 && !getenv("AP_ENGINE")) *mode = was;
+            if (*mode == 2) *mode = was;
             if (type == GRADE) *hold = held;
             return r;
         }
@@ -2151,6 +2376,7 @@ static void work(Drive &d) {
             ml_log("autopilot: %s: %s %d found", j.name, d.kind, d.idx);
             if (d.phase != SPAWN) d.replan = 1;
             memset(&d.dg, 0, sizeof d.dg);   // its levers tried again
+            memset(&d.wl, 0, sizeof d.wl);
             memset(&d.gr, 0, sizeof d.gr);
         }
     } else d.idx = at;
@@ -2172,13 +2398,13 @@ static void work(Drive &d) {
     }
     if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
         int t = mtype(d.m);
-        const char *no = t == M_LOADER ? "a wheel loader cannot load yet: take an excavator" : t != M_EXCAVATOR ? "not an excavator"
+        const char *no = t != M_EXCAVATOR && t != M_LOADER ? "not an excavator or a wheel loader"
                        : j.na < 3 ? "its grade sticks' colour needs 3 or more sticks round the area"
                        : g_site && g_ga[j.garea & 7].road ? "its grade sticks are a road: make them a plane" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
                        : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
         if (no) {
             snprintf(d.status, sizeof d.status, "%s", no);
-            if (j.paused == STOPPED) d.dg.step = D_PICK;   // started again: from a fresh cut
+            if (j.paused == STOPPED) d.dg.step = D_PICK, d.wl.step = W_PICK;   // started again: from a fresh cut
             d.phase = SPAWN;
         } else d.phase = DIGGING;
         return;
@@ -3139,11 +3365,13 @@ static void load_view(Job &j) {
     ImGui::TextDisabled("%s", tr("Plant the sticks with the game's grade sticks tool and set\n"
                                  "each one's mark there; they join in the order planted.\n"
                                  "The excavator digs from where it stands: park it by the area,\n"
-                                 "the haul job's load stick within 8 m of it. Wheel loaders: not yet.",
+                                 "the haul job's load stick within 8 m of it. A wheel loader drives:\n"
+                                 "it takes what stands above the marks (a heap) to the hauler.",
                                  "Pfl\xc3\xb6" "cke mit dem Vermessungswerkzeug des Spiels setzen und dort\n"
                                  "je Pflock die Marke einstellen; sie verbinden sich in der Reihenfolge des Setzens.\n"
                                  "Der Bagger gr\xc3\xa4" "bt von seinem Standplatz aus: neben der Fl\xc3\xa4" "che abstellen,\n"
-                                 "der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m entfernt. Radlader: noch nicht."));
+                                 "der Ladepflock des Fahrauftrags h\xc3\xb6" "chstens 8 m entfernt. Ein Radlader f\xc3\xa4" "hrt selbst:\n"
+                                 "er bringt, was \xc3\xbc" "ber den Marken steht (einen Haufen), zum Kipper."));
 }
 
 // A grade job's own settings: which colour of the game's grade sticks it follows (only those placed), how deep a
@@ -3730,29 +3958,34 @@ int main() {
         for (auto &a : C) c.area[c.na][0] = a[0], c.area[c.na++][2] = a[1];
         assert(in_area(c, 10, 14) && !in_area(c, 14, 14) && in_area(c, 14, 10));
     }
-    {   // a heap in the area: dug first; out of reach none, but cells left; at the level none left
-        float x, z;
-        int left;
-        s_hill = [](float x, float z) { return x > 10 && x < 12 && z > 10 && z < 14 ? 1.5f : 0.0f; };
-        assert(dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && x > 10 && x < 12 && left == 64);
-        assert(!dig_spot(LJ, 40, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 64);
+    {   // the excavator's strokes. Ground 0.5 m over the level: a long one straight into the area (a far end the arm
+        // cannot drag from does not end that bearing), the bucket inside the area all along it; out of reach none,
+        // but ground left; at the level none left
+        static Dig g;
+        assert(dig_pick(LJ, 18, 0, 12, -(float)M_PI / 2, g) && g.r0 - g.r1 >= 2 && fabsf(wrap(g.yaw + (float)M_PI / 2)) < 0.3f);
+        for (float r = g.r1; r <= g.r0; r += 0.25f) assert(in_area(LJ, 18 + sinf(g.yaw) * r, 12 + cosf(g.yaw) * r));
+        assert(!dig_pick(LJ, 40, 0, 12, 0, g) && dig_left(LJ) == 64);
         s_hill = [](float, float) { return -0.45f; };
-        assert(!dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && left == 0);
-        // dug 2 m down already, the excavator on the bank: not under its tracks, 1:1 from 3 m out
-        for (auto &a : LJ.area) a[1] = -5;
-        fit_plane(LJ);
-        s_hill = [](float x, float) { return x > 16.5f ? 0.0f : -2.0f; };
-        assert(dig_spot(LJ, 18, 12, R_MIN, R_MAX, 0, &x, &z, &left) && dxz(x, z, 18, 12) > 5);
-        fill();
+        assert(!dig_pick(LJ, 18, -0.45f, 12, 0, g) && dig_left(LJ) == 0);
         s_hill = 0;
     }
-    for (float r = 3.5f; r <= 8.5f; r += 0.5f)   // the arm there and back, wherever the joints allow it
-        for (float h = -4; h <= 3; h += 0.5f) {
-            float b, st, r2, h2;
-            if (!arm_ik(r, h, &b, &st) || b <= JMIN[1] || b >= JMAX[1] || st <= JMIN[2] || st >= JMAX[2]) continue;
-            arm_fk(b, st, &r2, &h2);
-            assert(fabsf(r2 - r) < 0.01f && fabsf(h2 - h) < 0.01f);
-        }
+    {   // a bed: the first bucket shows what a grain weighs; full when most of the next would not fit, or when the
+        // last one mostly fell off again
+        Bed b = {};
+        nd = 0;
+        assert(!bed_full(0, 0, 5000, &b) && !bed_full(0, 4.0f, 3000, &b) && fabsf(b.kg - 0.0008f) < 1e-6f);
+        assert(!bed_full(0, 6.4f, 3000, &b) && bed_full(0, 8.8f, 3000, &b));
+        b = {};
+        assert(!bed_full(0, 0, 1000, &b) && !bed_full(0, 0.9f, 1000, &b) && bed_full(0, 1.1f, 1000, &b));
+    }
+    {   // the wheel loader's heap: the nearest ground above the level; none on level ground
+        float ax = 0, az = 0;
+        s_hill = [](float x, float z) { return x > 10 && x < 12 && z > 10 && z < 14 ? 1.5f : -0.5f; };
+        assert(wl_pick(LJ, 30, 12, -(float)M_PI / 2, &ax, &az) && ax > 11 && ax < 12 && fabsf(az - 12) < 1);
+        s_hill = [](float, float) { return -0.5f; };
+        assert(!wl_pick(LJ, 30, 12, -(float)M_PI / 2, &ax, &az));
+        s_hill = 0;
+    }
     snprintf(g_site_name, sizeof g_site_name, "apcheck");
     save();
     ::load();
@@ -3772,78 +4005,6 @@ int main() {
         assert(taken(here, h));
         nd = 0;
     }
-    {   // the excavator: its levers the other way round than the names say for slew and stick; it finds that out,
-        // digs a bucket, waits for a hauler, swings over its bed and tips
-        static uint8_t exc[0x2000];
-        float *jt = (float *)(exc + EXC_JOINTS), *hf = (float *)(exc + EXC_HOUSE_FWD), *hu = (float *)(exc + EXC_HOUSE_UP);
-        double *pin = (double *)(exc + EXC_PIN), *lip = (double *)(exc + EXC_LIP);
-        jt[0] = 0, jt[1] = 1.13f, jt[2] = 2.09f, jt[3] = 1.75f;   // the boom at its top: lifting it moves nothing
-        static const int MAP[4] = {0, 1, 2, 3};
-        static const float SG[4] = {-1, 1, -1, 1}, RATE[4] = {0.6f, 0.27f, 0.45f, 1.0f};
-        S = {18, 12, 0, 0, 0};   // facing +z, the area to its left or right
-        static Drive e;
-        memset(&e, 0, sizeof e);
-        e.m = (uintptr_t)exc, e.job = 1, e.phase = DIGGING;
-        nd = 0;
-        int seen = 0, t = 0, waited = 0;
-        float low = 1e9f, off = -1, lean = 0, under = 0, max_lean = 0;
-        int outside = 0, cuts = 0;
-        auto frame = [&]() {   // the house turned by -slew from the body (as the game's 0x10020b5a8), the pin at its end;
-            float hy = (float)S.yaw - jt[0], r, h;   // its arm not quite the model's: longer, the foot higher and back
-            r = 1.12f * BOOM_L * cosf(jt[1]) + 0.9f * STICK_L * cosf(jt[1] - jt[2]) - 0.5f;
-            h = 1.12f * BOOM_L * sinf(jt[1]) + 0.9f * STICK_L * sinf(jt[1] - jt[2]) + 0.4f;
-            hf[0] = sinf(hy), hf[1] = 0, hf[2] = cosf(hy);
-            pin[0] = S.x + sinf(hy) * (FOOT_Z + r), pin[1] = FOOT_Y + h, pin[2] = S.z + cosf(hy) * (FOOT_Z + r);
-            // the edge 1.6 m on from the pin, turned with the stick and the bucket; the ground (0) hard: the edge more
-            // than 0.15 m in leans the machine 1 rad a metre (its tracks lifting), and the ground holds it at 0.5 m
-            float a = jt[1] - jt[2] + 0.6f - jt[3], er = r + 1.6f * cosf(a), eh = h + 1.6f * sinf(a), in = -(FOOT_Y + eh) - 0.15f;
-            lean = fmaxf(0, in) * 1.0f;
-            if (in > 0.35f) pin[1] += in - 0.35f, eh += in - 0.35f;
-            hu[0] = 0, hu[1] = cosf(lean), hu[2] = sinf(lean);
-            lip[0] = S.x + sinf(hy) * (FOOT_Z + er), lip[1] = FOOT_Y + eh, lip[2] = S.z + cosf(hy) * (FOOT_Z + er);
-            low = fminf(low, (float)lip[1]);
-            if (e.dg.step == D_DRAG) under = fmaxf(under, -(float)lip[1]);
-        };
-        frame();
-        auto tick = [&]() {
-            uint8_t in[IN_SIZE] = {0};
-            int was = e.dg.step;
-            dig(e, in);
-            for (int i = 0; i < 4; i++) {
-                float c;
-                memcpy(&c, in + IN_ARM[i], 4);
-                int q = MAP[i];
-                jt[q] = clampf(jt[q] + SG[i] * c * RATE[q] / 60, JMIN[q], JMAX[q]);
-            }
-            frame();
-            max_lean = fmaxf(max_lean, lean);
-            if (e.dg.step == D_DRAG) cuts++, outside += !in_area(LJ, (float)lip[0], (float)lip[2]);
-            float bed[3], tl;
-            if (e.dg.step == D_DUMP && was != D_DUMP && hauler_at(0, bed, &tl))
-                off = dxz((float)pin[0], (float)pin[2], bed[0], bed[2]);
-            seen |= 1 << e.dg.step;
-            t++;
-        };
-        while (t < 60 * 120 && !(e.dg.step == D_WAIT && (waited += 1) > 120)) tick();
-        printf("excavator: levers %d%c %d%c %d%c %d%c, %d moved; at %.0f s waiting for a hauler: %s; the edge down to %.2f m\n",
-               e.dg.map[0], e.dg.sg[0] > 0 ? '+' : '-', e.dg.map[1], e.dg.sg[1] > 0 ? '+' : '-', e.dg.map[2],
-               e.dg.sg[2] > 0 ? '+' : '-', e.dg.map[3], e.dg.sg[3] > 0 ? '+' : '-', e.dg.moved, t / 60.0f,
-               e.dg.step == D_WAIT ? "yes" : "NO", low);
-        for (int i = 0; i < 4; i++) assert(e.dg.map[i] == MAP[i] && e.dg.sg[i] == SG[i]);
-        printf("excavator: dragging, the edge out of the area %d of %d ticks, %.2f m in at most, leaning %.3f rad at most\n",
-               outside, cuts, under, max_lean);
-        assert(e.dg.cal && e.dg.step == D_WAIT && (seen & (1 << D_DRAG)) && low < -0.2f && cuts && !outside);
-        assert(under < 0.6f && max_lean < 2 * LEAN);
-        nd = 1;   // a hauler at the load stick
-        memset(&drives[0], 0, sizeof drives[0]);
-        drives[0].m = (uintptr_t)s_mach, drives[0].job = 0, drives[0].phase = LOADING;
-        seen = 0, t = 0;
-        while (t < 60 * 60 && !((seen & (1 << D_DUMP)) && e.dg.step == D_PICK)) tick();
-        printf("a hauler come: %s, the pin %.2f m off the bed's middle\n", seen & (1 << D_DUMP) ? "swung over, tipped, digs on" : "NOT tipped", off);
-        assert((seen & (1 << D_SWING)) && (seen & (1 << D_DUMP)) && e.dg.step == D_PICK && off >= 0 && off < 1.2f);
-        nd = 0;
-    }
-
     // ---- a grade job: the game's sticks read, the target and the passes from them, a dozer pushing a heightfield ----
     {   // the sticks as the game keeps them: out of order in the vector, read in the order placed (id)
         static GStick gs[3] = {{60, 80, 0.4f, 0, 20, 3}, {60, 20, 0, 0, 0, 1}, {60, 50, 0, 0, 0, 2}};

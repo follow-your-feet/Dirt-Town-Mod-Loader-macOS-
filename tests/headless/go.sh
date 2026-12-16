@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts the test copy (run.sh), enters the site "aptest" and runs the test kit commands given (a file), all in the
 # background. The loader's log is $root/macloader.log.
-#   tests/headless/go.sh tests/headless/dig.tk
+#   tests/headless/go.sh tests/headless/load.tk
 set -e
 cd "$(dirname "$0")/../.."
 root="$HOME/Library/Application Support/Dirt Town/macloader-test"

@@ -65,6 +65,8 @@ uintptr_t *ml_machines(uintptr_t site, size_t *n);
 uintptr_t ml_controlled(uintptr_t site);
 void ml_pose(uintptr_t machine, double out[3]);
 float ml_yaw(uintptr_t machine);
+// The way a machine faces, a unit vector, world (a carried bucket: along its floor, so with its tilt).
+void ml_forward(uintptr_t machine, float out[3]);
 int ml_is_walker(uintptr_t machine);
 
 // A world point (x, y up, z) on the screen, in ImGui's display coordinates, with the game's camera of this frame;
