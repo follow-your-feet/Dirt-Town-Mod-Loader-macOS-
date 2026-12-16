@@ -1,0 +1,39 @@
+name = "aptest"
+# The autopilot's test site: flat dirt, an excavator and a wheel loader each with a hauler, a heap of sand.
+
+recipe = [
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "spawn_delete", machine = "large_loader" },
+  { tool = "spawn_delete", machine = "dozer" },
+  { tool = "machine", name = "excavator", x = 40, z = 40, yaw_deg = 0 },
+  { tool = "machine", name = "hauler", x = 30, z = 24, yaw_deg = 0 },
+  { tool = "machine", name = "large_loader", x = 84, z = 40, yaw_deg = 0 },
+  { tool = "machine", name = "hauler", x = 96, z = 24, yaw_deg = 0 },
+  { tool = "block", material = "sand", at = [84, 62], sx = 12, sz = 12, yaw_deg = 0, height = 3, firm = false, layer = "top", group = "heap" },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [
+  { material = "dirt", thickness = 30, density = 1 },
+]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [64.0, 20.0]
+yaw = 0
+
+[[large_loader]]
+x = 56.0
+z = 64.0
+yaw_deg = 90
+
+[dozer]
+x = 72.0
+z = 64.0
+yaw_deg = 270

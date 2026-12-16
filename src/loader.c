@@ -46,6 +46,7 @@ __attribute__((constructor)) static void start(void) {
     const char *home = getenv("HOME");
     char root[1024], path[1024], mods[1024], cache[1024];
     snprintf(root, sizeof root, "%s/Library/Application Support/Dirt Town/macloader", home ? home : "/tmp");
+    if (getenv("ML_ROOT")) snprintf(root, sizeof root, "%s", getenv("ML_ROOT"));   // a test copy keeps its own mods
     snprintf(mods, sizeof mods, "%s/mods", root);
     snprintf(cache, sizeof cache, "%s/cache", root);
     mkdir(root, 0755);
