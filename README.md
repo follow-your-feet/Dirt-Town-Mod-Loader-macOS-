@@ -166,6 +166,9 @@ mods and the cache.
 
 ## Development
 
+For local game tests, see the [optional MCP driver](dev/testing/README.md).
+It runs separately from the app release and requires a disposable game copy.
+
 ```sh
 ./build.sh                                     # build/libdtmodloader.dylib, build/mods/
 ./build.sh app                                 # the app and its release zip
