@@ -1275,13 +1275,13 @@ static int hauler_at(int k, float bed[3], float *t, float *yaw = 0) {
 // most of the next bucket (BED_L, by the weight a grain has shown to have), or that took less than half of the last
 // one. Its hauler is then sent off as if it had its load. Asked as the next bucket is about to go in (the last one
 // has settled by then): t the bed's load now, n this bucket's grains.
-#define BED_L 11000.0f    // grains (about a litre each) a hauler's bed holds, heaped (ponytail: hauler.toml's bed;
+#define BED_L 10000.0f    // grains (about a litre each) a hauler's bed holds, heaped (ponytail: hauler.toml's bed;
                           // another bed is found full by what it no longer takes)
 #define GRAIN_T 0.0009f   // t a grain of soil, until a bucket has shown it: 0.83 kg of sand, 1.05 kg of dirt
 static bool bed_full(int k, float t, int n, Bed *b) {
     if (!(b->kg > 0)) b->kg = GRAIN_T;
     if (b->n > 500 && b->t < 0.3f && t > b->t) b->kg = clampf((t - b->t) / b->n, 0.0005f, 0.0015f);   // into an empty bed: all of it
-    bool full = (b->n > 250 && t > b->t - 0.5f && t - b->t < 0.5f * b->n * b->kg) || t / b->kg + 0.6f * n > BED_L;
+    bool full = (b->n > 250 && t > b->t - 0.5f && t - b->t < 0.5f * b->n * b->kg) || t / b->kg + 0.8f * n > BED_L;
     b->t = t, b->n = full ? 0 : n;
     for (int i = 0; full && i < nd; i++) {
         Drive &h = drives[i];
@@ -1675,8 +1675,9 @@ static int wl_pick(const Job &j, float x, float z, float yaw, float *ax, float *
     for (int i = 0; i < j.na; i++)
         x0 = fminf(x0, j.area[i][0]), x1 = fmaxf(x1, j.area[i][0]), z0 = fminf(z0, j.area[i][2]), z1 = fmaxf(z1, j.area[i][2]);
     if (j.na < 3 || (x1 - x0) * (z1 - z0) > 250000) return 0;
-    for (float cz = z0 + 0.25f; cz < z1; cz += 0.5f)
-        for (float cx = x0 + 0.25f; cx < x1; cx += 0.5f) {
+    float st = fmaxf(0.5f, sqrtf((x1 - x0) * (z1 - z0)) / 80);   // ponytail: 6400 cells looked at, coarser on a big area
+    for (float cz = z0 + st / 2; cz < z1; cz += st)
+        for (float cx = x0 + st / 2; cx < x1; cx += st) {
             if (!in_area(j, cx, cz) || ground(cx, cz, NAN) - level_at(j, cx, cz) < WL_TOL) continue;
             float c = dxz(cx, cz, x, z) + 4 * fabsf(wrap(atan2f(cx - x, cz - z) - yaw));
             if (c < best) best = c, *ax = cx, *az = cz;
@@ -3974,7 +3975,7 @@ int main() {
         Bed b = {};
         nd = 0;
         assert(!bed_full(0, 0, 5000, &b) && !bed_full(0, 4.0f, 3000, &b) && fabsf(b.kg - 0.0008f) < 1e-6f);
-        assert(!bed_full(0, 6.4f, 3000, &b) && bed_full(0, 8.8f, 3000, &b));
+        assert(!bed_full(0, 5.6f, 3000, &b) && bed_full(0, 8.0f, 3000, &b));
         b = {};
         assert(!bed_full(0, 0, 1000, &b) && !bed_full(0, 0.9f, 1000, &b) && bed_full(0, 1.1f, 1000, &b));
     }
