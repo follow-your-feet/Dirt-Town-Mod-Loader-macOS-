@@ -2,6 +2,7 @@ name = "aptest"
 # The autopilot's test site: flat dirt, an excavator and a wheel loader each with a hauler, a heap of sand.
 
 recipe = [
+  { tool = "site_set", kind = "layers", materials = ["dirt"], thicknesses = [30], densities = [0.6], moistures = [0] },
   { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
   { tool = "spawn_delete", machine = "large_loader" },
   { tool = "spawn_delete", machine = "dozer" },
@@ -17,7 +18,7 @@ cells = 512
 cell_size = 0.25
 base = 0.0
 layers = [
-  { material = "dirt", thickness = 30, density = 1 },
+  { material = "dirt", thickness = 30, density = 0.6 },
 ]
 
 [field]
@@ -25,7 +26,7 @@ spacing = 10
 height = 30
 
 [avatar]
-position = [64.0, 20.0]
+position = [35.0, 42.0]
 yaw = 0
 
 [[large_loader]]

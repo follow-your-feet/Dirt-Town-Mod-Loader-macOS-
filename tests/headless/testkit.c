@@ -6,6 +6,7 @@
 //   labels         log the buttons drawn from now on (each label once)
 //   speed N        N site steps for each of the game's
 //   shot FILE      the window's picture as a PNG
+//   dump FILE      the game's own debug dump (its F8) written to FILE
 //   click X Y      a left click at X, Y of the window's content (Dear ImGui's display coordinates)
 //   wait N         N frames before the next command
 //   sticks A X Z MARK ...   the game's grade sticks of area (colour) A, a plane: each at X, Z with its mark's height
@@ -35,6 +36,8 @@
 
 void tk_mouse(float x, float y);
 void tk_button(int down);
+void tk_dump(uintptr_t site, uintptr_t fn, const char *path);
+#define DUMP 0x100b4d9e4   // the game's debug dump (F8)
 void tk_size(float out[2]);
 static float g_click[2];
 static int g_click_t;   // frames left of a click: moved there, pressed, let go
@@ -195,6 +198,58 @@ static struct { void **vt; StepFn orig; } g_vts[16];
 static int g_nvt, g_pup = -1, g_pup_t, g_tr = -1, g_tr_n, g_tr_b = -1, g_tick;
 static float g_pup_in[0xe4 / 4];
 static uint8_t g_pup_set[0xe4 / 4];
+static uintptr_t g_hit[40];
+static int g_nhit;
+// scan A B C: where in memory float A stands with B and C within 0x100 bytes of it (a struct's fields found).
+static void scan(const char *a) {
+    float v[3] = {0, 0, 0};
+    int n = sscanf(a, "%f %f %f", &v[0], &v[1], &v[2]), hits = 0;
+    mach_vm_address_t addr = 0x100000000;
+    mach_vm_size_t size;
+    for (; hits < 40; addr += size) {
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj;
+        if (mach_vm_region(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj)) break;
+        if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) != (VM_PROT_READ | VM_PROT_WRITE) || size > (1ull << 31) || addr >> 28 == 0x16) continue;
+        for (const float *q = (const float *)addr + 64, *e = (const float *)(addr + size) - 64; q < e && hits < 40; q++) {
+            if (*q != v[0]) continue;
+            int off[3] = {0, 9999, 9999};
+            for (int k = -64; k < 64; k++)
+                for (int i = 1; i < n; i++) if (q[k] == v[i] && off[i] == 9999) off[i] = k * 4;
+            if ((n > 1 && off[1] == 9999) || (n > 2 && off[2] == 9999)) continue;
+            ml_log("tk: scan %p, others at %+d %+d", (void *)q, off[1], off[2]), g_hit[hits++] = (uintptr_t)q;
+        }
+    }
+    ml_log("tk: scan done, %d", hits);
+    g_nhit = hits;
+}
+
+// pokef OFF VALUE: a float written OFF bytes from each place the last scan found (not on a stack).
+static void pokef(const char *a) {
+    int off = 0;
+    float v = 0;
+    if (sscanf(a, "%d %f", &off, &v) != 2) return;
+    for (int i = 0; i < g_nhit; i++) {
+        if (g_hit[i] >> 28 == 0x16) continue;
+        float *q = (float *)(g_hit[i] + off);
+        ml_log("tk: poke %p %g -> %g", (void *)q, *q, v);
+        *q = v;
+    }
+}
+
+// dumpf ADDR FROM TO: the floats (and what they are as words) from ADDR+FROM to ADDR+TO.
+static void dumpf(const char *a) {
+    unsigned long long addr = 0;
+    int from = 0, to = 0;
+    if (sscanf(a, "%llx %d %d", &addr, &from, &to) != 3) return;
+    for (int o = from; o < to; o += 16) {
+        const float *f = (const float *)(addr + o);
+        const uint32_t *w = (const uint32_t *)f;
+        ml_log("tk: %+5d: %12g %12g %12g %12g   %08x %08x %08x %08x", o, f[0], f[1], f[2], f[3], w[0], w[1], w[2], w[3]);
+    }
+}
+
 static void fwd3(uintptr_t m, float f[3]) {
     typedef struct { uint64_t lo, hi; } Fwd;
     Fwd r = ((Fwd (*)(uintptr_t))(*(void ***)m)[0x120 / 8])(m);
@@ -295,6 +350,10 @@ static void commands(void) {
     else if (!strncmp(line, "sticks ", 7)) sticks(line + 7);
     else if (!strncmp(line, "view ", 5)) view(line + 5);
     else if (!strcmp(line, "machines")) machines();
+    else if (!strncmp(line, "scan ", 5)) scan(line + 5);
+    else if (!strncmp(line, "pokef ", 6)) pokef(line + 6);
+    else if (!strncmp(line, "dumpf ", 6)) dumpf(line + 6);
+    else if (!strncmp(line, "dump ", 5) && g_site) tk_dump(g_site, DUMP + ml_slide(), line + 5), ml_log("tk: dumped to %s", line + 5);
     else if (!strncmp(line, "cam ", 4)) cam(line + 4);
     else if (!strncmp(line, "puppet ", 7)) puppet(line + 7);
     else if (!strncmp(line, "trace ", 6)) trace_cmd(line + 6);
