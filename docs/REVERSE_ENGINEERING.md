@@ -18,6 +18,15 @@ slots are now `0xf0` and `0x130`. Check the vehicle type lists separately from t
 cell dimensions and page vectors moved by different amounts (see `examples/terrain.h`). The material records
 grew from `0x160` to `0x168`. The camera view is still `0xed80` below the site and Dear ImGui is still 1.92.9.
 
+Ported with `re/port.py` and instruction diffs of the matched functions: `wake` `0x10093dd68` (resting bytes at
+`site + 0x23530`, input records `site + 0x14578`, still 0xe4 bytes, the machine vector + 0x1c8 as before), the
+debug dump `0x100bba100`, grains `site + 0x4d30`, carried machines `site + 0x10dd0`, carrier `machine + 0xff0`.
+Excavator: house up `+0x1750` (+0x580 like the joints), but the bucket's lip moved differently: the constructor's
+block of lip, point and pointer (`0x1960`..`0x19a8`) is at `0x1b20`..`0x1b68` now; the autopilot's trace keeps the
+lip a constant 2.53 m from the pin. Unchanged: wheel loader joints `0x1354`/`0x1358`, the grade sticks `0x14c8`,
+their colours `0x124c`, the aim `0x9a0`, the step's vtable slot 3. SDL's jump table slots for
+`SDL_GetWindowFlags` and `SDL_SetWindowRelativeMouseMode` are `0x1013c8170` and `0x1013c8c60` (the test kit).
+
 ## A new build of the game
 
 `re/port.py` finds old addresses in the new build's disassembly by matching the code around them. From 0.2.0 to the

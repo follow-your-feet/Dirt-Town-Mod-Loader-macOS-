@@ -52,8 +52,8 @@
 #define EXC_JOINTS ML_GAME_VALUE(0x1284, 0x1804)       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
 #define EXC_HOUSE_FWD ML_GAME_VALUE(0x11e0, 0x1760)    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
 #define EXC_PIN ML_GAME_VALUE(0x1260, 0x17e0)          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
-#define EXC_HOUSE_UP 0x11d0     // excavator: float x, y, z, its house's up, world (the same): how far it leans
-#define EXC_LIP 0x1960          // excavator: double x, y, z, the bucket's cutting edge, world (the same: the bucket's
+#define EXC_HOUSE_UP ML_GAME_VALUE(0x11d0, 0x1750)   // excavator: float x, y, z, its house's up, world (the same): how far it leans
+#define EXC_LIP ML_GAME_VALUE(0x1960, 0x1b20)        // excavator: double x, y, z, the bucket's cutting edge, world (the same: the bucket's
                                 // point at +0x1980 and its axis times [bucket] lip_z, spec +0x12fc)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
@@ -1410,7 +1410,7 @@ static float dig_at(const float *v, float r) {
 // in the bucket's own frame (z from its hinge to its edge, y toward its back; the box the game holds soil in,
 // excavator.toml's [bucket]: 1.65 m long, 0.96 m deep under its mouth), from the teeth's tip at tr out and th high,
 // the floor's angle teeth; heap: m out of its mouth still counted. The arm stands 0.22 m beside the slew's axis.
-#define SITE_GRAINS 0x4cb8
+#define SITE_GRAINS ML_GAME_VALUE(0x4cb8, 0x4d30)
 static int bucket_grains(uintptr_t site, float mx, float mz, float house, float tr, float th, float teeth, float heap) {
     const uint8_t *b = *(const uint8_t **)(site + SITE_GRAINS), *e = *(const uint8_t **)(site + SITE_GRAINS + 8);
     if (!b || e < b || e - b > 0x30 * 2000000) return 0;
@@ -1629,8 +1629,8 @@ static void dig(Drive &d, uint8_t *in) {
 // tipped out over the bed, backed away turning toward the heap again (the "V" of a loading cycle).
 // large_loader.toml: its two halves hinge 0.88 m ahead of the rear's middle (the machine's position) and 1.32 m
 // behind the front's; the axles 0.88 m behind and 0.44 m ahead of those; it bends 40 deg; the arms 3.14 m.
-#define SITE_TOOLS 0x10b88   // site: the machines another carries (buckets), machine **begin, **end (0x100b52584); each has
-#define CARRIER 0xfe8        // machine: -> the machine carrying it
+#define SITE_TOOLS ML_GAME_VALUE(0x10b88, 0x10dd0)   // site: the machines another carries (buckets), machine **begin, **end (0x100b52584); each has
+#define CARRIER ML_GAME_VALUE(0xfe8, 0xff0)          // machine: -> the machine carrying it
 #define WL_LIFT 0x1354       // wheel loader: float rad, its arms (-0.717 down, 0.767 up), then its bucket's tilt (0 its
 #define WL_TILT 0x1358       // floor level, 0.785 curled back, -0.96 tipped out); lift > 0 and tilt > 0 raise and curl
 #define WL_LIP 1.36f         // m: the bucket's edge ahead of the bucket's own position, along its floor
@@ -2274,8 +2274,8 @@ static void grade(Drive &d, uint8_t *in) {
 // site's step makes the records of machines nobody drives neutral, then decides who rests (WAKE, 0x1008e9cfc), then
 // steps the machines, handing each a copy. So the levers of the last tick go into the game's record just before it
 // decides; the next tick makes them neutral again by itself, so a machine let go rests at once.
-#define SITE_INPUTS 0x14308
-#define WAKE 0x1008e9cfc   // void wake(Site *): each machine's resting byte (site + 0x22f20) from its seat and record
+#define SITE_INPUTS ML_GAME_VALUE(0x14308, 0x14578)
+#define WAKE ML_GAME_VALUE(0x1008e9cfc, 0x10093dd68)   // void wake(Site *): each machine's resting byte (site + 0x22f20, staging3 0x23530) from its seat and record
 static const uint8_t WAKE_CODE[16] = {0xff, 0x43, 0x06, 0xd1, 0xfc, 0x6f, 0x13, 0xa9,
                                       0xfa, 0x67, 0x14, 0xa9, 0xf8, 0x5f, 0x15, 0xa9};
 static struct { uintptr_t m; int tick; uint8_t in[IN_SIZE]; } g_held[MAX_DRIVES];
@@ -2400,8 +2400,6 @@ static void work(Drive &d) {
     if (j.type == LOAD) {   // an excavator stays where it stands and digs (dig()) once all is set
         int t = mtype(d.m);
         const char *no = t != M_EXCAVATOR && t != M_LOADER ? "not an excavator or a wheel loader"
-                       // ponytail: the loading offsets (bucket lip, grains, tools, loader arms) are D2C66119's only
-                       : ml_game_build() != ML_GAME_D2C66119 ? "loading not ported to this game build yet"
                        : j.na < 3 ? "its grade sticks' colour needs 3 or more sticks round the area"
                        : g_site && g_ga[j.garea & 7].road ? "its grade sticks are a road: make them a plane" : j.target < 0 || j.target >= nj ? "pick the haul job it loads"
                        : j.paused == STOPPED ? "stopped" : j.paused ? "paused" : 0;
