@@ -74,6 +74,8 @@
 #define STUCK_S 6.0f
 #define BLOCK_S 3.0f         // s with the throttle open and no headway: blocked; then it stands BLOCK_WAIT s, tries again
 #define BLOCK_WAIT 5.0f
+#define OBST_GAP 3.0f        // m: it stops this short of a machine or someone on its way
+#define OBST_REPLAN 8.0f     // s standing for them: a way round them
 #define TIP_TICKS 780        // tipping: bed up 4 s, shaken with it up 4 s (the rest slides off), down 5 s
 
 typedef uint64_t (*StepFn)(void *, void *, void *, double);
@@ -138,6 +140,8 @@ struct Drive {                                    // a machine working a job
     int blocked;                                    // 1 something in the way, 2 too steep: it waits, a line says so
     float bt, bw;                                   // s: no headway with the throttle open; left to wait, blocked
     char status[96];
+    int retry;                                      // plans made again, stuck short of the load stick
+    float ow;                                       // s standing for a machine in the way
     Dig dg;                                         // a load job's excavator
     Grade gr;                                       // a grade job's dozer
 };
@@ -747,8 +751,10 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
     int a = entry_node(x, z, yaw), b = nearest_node(gx, gz, ENTRY_MAX), n = 0;
     static Node W[MAX_NODES];   // the way's sticks: found over the ground and the networks (autopath.h), else the
     static int wr[MAX_NODES];   // networks' own; wr: the gear of the stretch to each
+    ar_live = 0;
     if (s_auto && g_site) {   // no way found: none, the job says so (not straight across the country)
         if (!(n = route(x, z, px, pz, W, wr, MAX_NODES))) return 0;
+        ar_live = 1;   // the turns onto and off it: only where route() found a way (rs_ok)
         if (n < 2) n = 0;
     } else if (a >= 0 && b >= 0) {
         static int seq[MAX_NODES];
@@ -793,7 +799,10 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
         float total = s;
         for (int k = 0; k < np; k++) {
             best_[k] = 1e30f, from_[k] = -1, how_[k] = 2;
-            if (P[k].s <= REACH && P[k].run == 0) best_[k] = rs_plan(x, z, yaw, P[k].x, P[k].z, P[k].yaw, s_turn_r, P[k].rev).cost;
+            if (P[k].s <= REACH && P[k].run == 0) {
+                const Rs &r = rs_plan(x, z, yaw, P[k].x, P[k].z, P[k].yaw, s_turn_r, P[k].rev);
+                if (rs_ok(r)) best_[k] = r.cost;
+            }
         }
         // the gear of a turn's first piece against the network's there: a stop
         auto first_gear = [](const Rs &r, int rev) {
@@ -817,7 +826,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
                 if (P[q].run > r || P[q].s - chg_s[r] > REACH) break;
                 const Rs &t = turn_round(p, P[q], W[chg_n[r]], W[chg_m[r]]);
                 float c = best_[k] + t.cost + first_gear(t, p.rev);
-                if (c < best_[q]) best_[q] = c, from_[q] = k, how_[q] = 1;
+                if (c < best_[q] && rs_ok(t)) best_[q] = c, from_[q] = k, how_[q] = 1;
             }
         }
         float best = 1e30f;
@@ -827,7 +836,7 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
                                                                                                    // all driven
             const Rs &r = rs_plan(P[k].x, P[k].z, P[k].yaw, px, pz, to_yaw, s_turn_r, to.back ? 3 : 2, to.turn);
             float c = best_[k] + r.cost + first_gear(r, P[k].rev);
-            if (c < best) best = c, bo = k;
+            if (c < best && rs_ok(r)) best = c, bo = k;
         }
         if (bo < 0) return 0;
         static int chain[1024];
@@ -845,6 +854,13 @@ static int plan(Drive &d, float x, float z, float yaw, const Stick &to, float to
     }
     add_way(d, gx, gz, to.back);
     d.i = d.np > 1 ? 1 : 0, d.prv = 0, d.wait = 0, d.travel = 0, d.turn = 0, d.st = 0, d.ix = d.iz = 0, d.px = x, d.pz = z;
+    int tip = s_auto && g_site ? way_tips(d.path, d.np) : -1;   // a turn on a hillside: none, rather than tip over
+    if (tip >= 0) {
+        ml_log("autopilot: the way to %.0f,%.0f would tip at %.0f,%.0f (steeper sideways than %.0f %%): none", to.x, to.z,
+               d.path[tip].x, d.path[tip].z, SIDE_MAX * 100);
+        d.np = 0;
+        return 0;
+    }
     return 1;
 }
 
@@ -881,6 +897,7 @@ static float down_speed(float grade) {
 }
 
 // How fast it may be at path point k: 0 at the end and where the gear changes, else what the bend there allows.
+#define TIP_K 0.45f   // the sideways pull (in g, with the slope across) a hauler loaded tips at, with a margin
 static float point_speed(const Drive &d, int k) {
     if (k >= d.np - 1 || d.path[k + 1].rev != d.path[k].rev) return 0;
     if (k == 0) return 1e9f;
@@ -890,7 +907,10 @@ static float point_speed(const Drive &d, int k) {
     float kap = ab * bc * ca > 1e-3f ? 2 * cross / (ab * bc * ca) : 0;   // 1 / radius
     // 2.5 m/s² sideways at curve_speed 1; in a turn tighter than 15 m slower still: the steering (a hauler's takes
     // 1.3 s to full lock) has to keep up as the turns change
-    float lim = kap < 1e-4f ? 1e9f : fminf(sqrtf(2.5f * s_curve / kap), kap > 1 / 15.0f ? 2.5f * s_curve : 1e9f);
+    // sideways: less loaded, and less on a slope across the way (it tips the sooner): none past TIP_K
+    float side = ab > 0.1f && bc > 0.1f ? side_slope(q.x, q.z, (r.x - p.x) / (ab + bc), (r.z - p.z) / (ab + bc)) : 0;
+    float lat = fminf((d.load > 1 ? 2.0f : 2.5f) * s_curve, 9.81f * fmaxf(TIP_K - side, 0.02f));
+    float lim = kap < 1e-4f ? 1e9f : fminf(sqrtf(lat / kap), kap > 1 / 15.0f ? 2.5f * s_curve : 1e9f);
     if (isfinite(p.y) && isfinite(q.y) && isfinite(r.y) && ab > 0.3f && bc > 0.3f) {
         float g1 = (q.y - p.y) / ab, g2 = (r.y - q.y) / bc, kv = fabsf(g2 - g1) / ((ab + bc) / 2);
         if (kv > 1e-3f) lim = fminf(lim, sqrtf(VERT_ACC * s_curve / kv));   // a dip or a crest: no harder than this
@@ -915,7 +935,10 @@ static void leg(Drive &d, int phase) {   // on from the stick it stands at to th
     float x, z, yaw, lock;
     ref(d.m, &x, &z, &yaw);
     steer_now(d.m, &lock);
-    if (!plan(d, x, z, yaw, to, stick_yaw(to, from), lock > 0 ? JOINT + BOGIE : 0)) {
+    g_nobst = machines_around(d.m, to.x, to.z, 9, g_obst, 96);   // standing in the way: round them
+    int ok = plan(d, x, z, yaw, to, stick_yaw(to, from), lock > 0 ? JOINT + BOGIE : 0);
+    g_nobst = 0;
+    if (!ok) {
         snprintf(d.status, sizeof d.status, "no road between the sticks");
         d.np = 0, d.replan = 1;
         ml_log("autopilot: %s: no road from the %s stick", j.name, phase == TO_UNLOAD ? "load" : "unload");
@@ -934,7 +957,7 @@ static void arrived(Drive &d) {
     d.np = 0;
     if (d.phase == TO_LOAD) d.phase = LOADING, d.full = 0, d.go = 0, d.leave = 0;
     else if (d.phase == TO_UNLOAD) d.phase = TIPPING, d.wait = TIP_TICKS, d.load0 = payload_t(d.m);
-    d.best = 1e9f, d.stuck = 0;
+    d.best = 1e9f, d.stuck = 0, d.retry = 0, d.ow = 0;
 }
 
 
@@ -1043,13 +1066,27 @@ static void drive(Drive &d, uint8_t *in) {
             }
             float want = rev ? REV_MAX : s_max_kmh / 3.6f;
             // to stop on a stop point (the end, a change of gear): there 0.3 m short, past it at once
-            float ahead = s >= 1 ? 0 : dxz(x, z, d.path[d.i].x, d.path[d.i].z);
-            for (int q = d.i; q < d.np && ahead < v * v / (2 * DEC) + 20; q++) {
+            float ahead = s >= 1 ? 0 : dxz(x, z, d.path[d.i].x, d.path[d.i].z), dec = d.load > 1 ? DEC * 0.7f : DEC;
+            for (int q = d.i; q < d.np && ahead < v * v / (2 * dec) + 20; q++) {
                 float ps = point_speed(d, q);
-                want = fminf(want, sqrtf(ps * ps + 2 * DEC * fmaxf(ahead - (ps == 0 ? 0.3f : 0), 0)));
+                want = fminf(want, sqrtf(ps * ps + 2 * dec * fmaxf(ahead - (ps == 0 ? 0.3f : 0), 0)));
                 if (ps == 0) break;
                 if (q + 1 < d.np) ahead += dxz(d.path[q].x, d.path[q].z, d.path[q + 1].x, d.path[q + 1].z);
             }
+            // A machine or someone on the way ahead: it stops OBST_GAP short of them in good time, braking as gently
+            // as a loaded hauler must (its front 7 m ahead of its point forward, 2 m backing). Standing for them
+            // OBST_REPLAN s, a way round them.
+            static Obst ob[96];
+            const Stick &tgt = j.st[d.phase == TO_LOAD ? 0 : 1];
+            int no = machines_around(d.m, tgt.x, tgt.z, 9, ob, 96), waiting = 0;
+            float mo = machine_ahead(d, x, z, ob, no);
+            if (mo < 1e8f) {
+                float room = mo - (lock > 0 ? (rev ? 2.0f : 7.0f) : 3.0f) - OBST_GAP;
+                want = fminf(want, sqrtf(2 * (d.load > 1 ? 1.2f : 1.6f) * fmaxf(room, 0)));
+                waiting = room < 0.5f;
+            }
+            if (waiting && v < 0.3f) d.ow += dt;
+            else if (!waiting) d.ow = 0;
             if (fabsf(err) > 0.6f) want = fminf(want, 2.5f);   // well off the line or turning round: slowly
             if (d.i == d.np - 1) want = fminf(want, REV_MAX);   // the straight onto the stick: slowly, to stand straight
             {   // downhill on this stretch
@@ -1066,22 +1103,52 @@ static void drive(Drive &d, uint8_t *in) {
             if (v < 1.0f && lock > 0 && fabsf(steer * lock - art) > 0.15f) throttle = 0, brake = 1, d.travel = 0;   // steer first
             // Near the unload stick and no nearer for a while (a heap from the last loads in the way): tips here.
             float du = dxz(x, z, j.st[1].x, j.st[1].z);
+            const Way &end = d.path[d.np - 1];
+            float dl = dxz(x, z, end.x, end.z);   // to where it is to stand at the load stick
             if (d.phase == TO_UNLOAD) {
                 if (du < d.best - 0.3f) d.best = du, d.stuck = 0;
-                else if (du < STUCK_NEAR) d.stuck += dt;
+                else if (du < STUCK_NEAR && !waiting) d.stuck += dt;
                 if (d.stuck > STUCK_S) {
                     ml_log("autopilot: %s: no nearer the unload stick than %.1f m for %.0f s, tips here", j.name, du, STUCK_S);
                     arrived(d);
                     throttle = 0, brake = 1, hold = 1;
                 }
             }
+            // Short of where it is to stand at the load stick and no nearer for a while (soil spilt there, the ground
+            // changed): a way planned again from here, twice; then it stands where it got, if the excavator reaches
+            // it there (its bed within R_MAX), else it says so.
+            if (d.phase == TO_LOAD) {
+                if (dl < d.best - 0.3f) d.best = dl, d.stuck = 0;
+                else if (dl < STUCK_NEAR && !waiting) d.stuck += dt;
+                if (d.stuck > STUCK_S) {
+                    throttle = 0, brake = 1, hold = 1;
+                    if (dl < 4 || (d.retry >= 2 && dl < 7)) {
+                        ml_log("autopilot: %s: no nearer where it loads than %.1f m, loads here", j.name, dl);
+                        arrived(d);
+                    } else if (d.retry < 2) {
+                        ml_log("autopilot: %s: no nearer where it loads than %.1f m, plans again", j.name, dl);
+                        int r = d.retry + 1;
+                        leg(d, TO_LOAD);
+                        d.retry = r;
+                    } else {
+                        ml_log("autopilot: %s: cannot get nearer the load stick than %.1f m", j.name, dl);
+                        d.stuck = 0, d.blocked = 1, d.bw = BLOCK_WAIT;
+                    }
+                }
+            }
+            if (d.ow > OBST_REPLAN && d.np) {
+                ml_log("autopilot: %s: a machine in the way for %.0f s, plans round it", j.name, OBST_REPLAN);
+                d.ow = 0;
+                leg(d, d.phase);
+                throttle = 0, brake = 1, hold = 1;
+            }
             // No headway with the throttle open elsewhere: something in the way, or too steep. It stands a few seconds
             // (a line on screen says why) and tries again; the line goes once it moves.
             if (v > 1) d.blocked = 0, d.bt = 0;
             if (d.bw > 0) {
                 d.bw -= dt, throttle = 0, brake = 1, hold = 1, d.travel = 0;
-            } else if (d.phase == TO_UNLOAD && du < STUCK_NEAR) {
-                d.bt = 0;   // there the heap rule above
+            } else if ((d.phase == TO_UNLOAD && du < STUCK_NEAR) || (d.phase == TO_LOAD && dl < STUCK_NEAR) || waiting) {
+                d.bt = 0;   // there the heap rules above
             } else if (!shunt && fabsf(throttle) > 0.85f && v < 0.3f && (d.bt += dt) > BLOCK_S) {
                 float ahead = ground(x + sinf(hy) * 4, z + cosf(hy) * 4, NAN), here = ground(x, z, NAN);
                 d.blocked = isfinite(ahead) && isfinite(here) && (ahead - here) / 4 > 0.12f ? 2 : 1, d.bt = 0, d.bw = BLOCK_WAIT;
@@ -1090,6 +1157,7 @@ static void drive(Drive &d, uint8_t *in) {
             snprintf(d.status, sizeof d.status, "%s %s  %.0f km/h", shunt ? "shunting at" : rev ? "backing to" : "to",
                      d.phase == TO_LOAD ? "load" : "unload", v * 3.6f);
             if (d.blocked) snprintf(d.status, sizeof d.status, "%s", d.blocked == 2 ? "too steep" : "blocked");
+            else if (waiting) snprintf(d.status, sizeof d.status, "waiting: something in the way");
             static int tick;   // ponytail: a line every 2 s while the network driving is new; drop once it is proven
             if (tick++ % 120 == 0)
                 ml_log("autopilot: %s at %.1f %.1f yaw %.2f, point %d of %d (%.1f %.1f%s), aim %.1f %.1f, err %.2f, "
@@ -3100,10 +3168,23 @@ static uintptr_t s_list[2];
 extern "C" {
 uint32_t ml_game_build(void) { return getenv("AP_STAGING3") ? ML_GAME_C490278E : ML_GAME_D2C66119; }
 void ml_log(const char *, ...) {}
-uintptr_t *ml_machines(uintptr_t, size_t *n) { *n = 0; return 0; }
+static struct { double x, z, yaw; } s_other[4];   // other machines, standing (not haulers)
+static int s_nother;
+static uintptr_t s_mlist[5];
+uintptr_t *ml_machines(uintptr_t, size_t *n) {
+    if (!s_nother) { *n = 0; return 0; }
+    s_mlist[0] = (uintptr_t)s_mach;
+    for (int i = 0; i < s_nother; i++) s_mlist[1 + i] = (uintptr_t)&s_other[i];
+    *n = 1 + s_nother;
+    return s_mlist;
+}
+static int other(uintptr_t m) { return m >= (uintptr_t)s_other && m < (uintptr_t)(s_other + 4) ? (int)((m - (uintptr_t)s_other) / sizeof s_other[0]) : -1; }
 uintptr_t ml_controlled(uintptr_t) { return 0; }
-void ml_pose(uintptr_t, double o[3]) { o[0] = S.x, o[1] = 0, o[2] = S.z; }
-float ml_yaw(uintptr_t) { return (float)S.yaw; }
+void ml_pose(uintptr_t m, double o[3]) {
+    int k = other(m);
+    o[0] = k >= 0 ? s_other[k].x : S.x, o[1] = 0, o[2] = k >= 0 ? s_other[k].z : S.z;
+}
+float ml_yaw(uintptr_t m) { return (float)(other(m) >= 0 ? s_other[other(m)].yaw : S.yaw); }
 int ml_is_walker(uintptr_t) { return 0; }
 float (*s_hill)(float, float);   // the ground's height, 0 without
 float ml_ground(uintptr_t, float x, float z) { return x >= 0 && z >= 0 && x <= s_map && z <= s_map ? s_hill ? s_hill(x, z) : 0 : NAN; }
@@ -3307,6 +3388,18 @@ int main() {
         assert(r.ok && r.off > 3.5f && r.off < 9);   // off: the front's middle, 4 m on from its point
         run(0);
     }
+    // soil spilt where it stands at the load stick: no nearer, it plans again twice, then loads where it got
+    {
+        run(1);
+        const Stick &l = jobs[0].st[0];
+        float hx, hz;
+        ref_at(l.x, l.z, stick_yaw(l, jobs[0].st[1]), JOINT + BOGIE, &hx, &hz);
+        s_heap[0] = hx, s_heap[1] = hz, s_heap[2] = 5;
+        Run r = run(0);
+        s_heap[2] = 0;
+        printf("soil where it loads: %s, %.1f m off\n", r.ok ? "loads there" : "does NOT load", r.off);
+        assert(r.ok && r.off < 12);
+    }
     // the unload stick turned 45 degrees from the network's line; then driven onto forward; then the load stick so too
     Stick &un = jobs[0].st[1], &lo = jobs[0].st[0];
     un.yaw = wrap(stick_yaw(un, lo) + 0.8f);
@@ -3378,6 +3471,34 @@ int main() {
         }
         printf("the obstacle gone: %s\n", d.phase == TIPPING && !d.blocked ? "on and there" : "NOT on");
         assert(d.phase == TIPPING && !d.blocked);
+    }
+    // a machine standing on the road: it stops in good time well short of it, after a while plans round it, gets there
+    {
+        S = {50, 14, 0, 0, 0};
+        static Drive d;
+        memset(&d, 0, sizeof d);
+        d.m = (uintptr_t)s_mach, d.job = 0;
+        leg(d, TO_UNLOAD);
+        s_nother = 1, s_other[0] = {50, 45, 0};
+        float nearest = 1e9f;
+        for (int t = 0; t < 60 * 7; t++) {
+            uint8_t in[IN_SIZE] = {0};
+            drive(d, in);
+            sim(in, 1.0 / 60);
+            nearest = fminf(nearest, dxz((float)S.x, (float)S.z, 50, 45));
+        }
+        int stood = fabs(S.v) < 0.3 && !strncmp(d.status, "waiting", 7);
+        printf("a machine on the road: %s, its front's middle %.1f m from it at the nearest\n", stood ? "stands" : "does NOT stand", nearest);
+        assert(stood && nearest > 8);
+        for (int t = 0; t < 60 * 150 && d.phase == TO_UNLOAD; t++) {
+            uint8_t in[IN_SIZE] = {0};
+            drive(d, in);
+            sim(in, 1.0 / 60);
+            nearest = fminf(nearest, dxz((float)S.x, (float)S.z, 50, 45));
+        }
+        printf("round it: %s, %.1f m from it at the nearest\n", d.phase == TIPPING ? "there" : "NOT there", nearest);
+        assert(d.phase == TIPPING && nearest > 5);
+        s_nother = 0;
     }
     // Valley's road: north, a bend west at stick 17, the last stretch to 18 backed up only, the unload stick beyond 18.
     // It keeps to the road (no cutting across from far back), turns round at 17, to the side asked for.

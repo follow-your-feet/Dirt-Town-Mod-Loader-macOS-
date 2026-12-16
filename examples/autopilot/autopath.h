@@ -26,6 +26,14 @@
 #define JOIN_COST 10.0f      // m: what getting on or off a network is worth
 #define STICK_NET 25.0f      // m: a network stick this near a job's stick is where the way ends
 #define SOIL_DEFAULT 1.5f    // cost of a metre where the ground's top cannot be read
+#define SIDE_MAX 0.3f        // across the way it drives: a slope steeper than this (17 degrees) it could tip on, loaded
+#define HALF_W 1.8f          // m: half a hauler's width, and a little
+// ponytail: SIDE_MAX a guess for an articulated hauler loaded (a real one: about 20 degrees); tune in the game
+
+// Machines in the way, for route(): set by whoever plans while driving, none for the previews.
+struct Obst { float x, z, r; };
+static Obst g_obst[96];
+static int g_nobst;
 static float s_net_cost = 1.0f;   // autopilot.toml network_cost
 static int s_auto = 1;            // autopilot.toml auto_route: 0 the networks only, as before
 
@@ -126,7 +134,8 @@ static float soil_speed(float x, float z) {
 struct ArNe { int to; unsigned char g; float len; };   // a network edge: g as a Link's, for this direction
 static float ar_cost[AR_N * AR_N];                     // per metre in a cell: NAN not yet worked out, INFINITY no way
 static float ar_y[AR_N * AR_N];                        // its middle's height
-static unsigned char ar_why[AR_N * AR_N];              // why no way: 1 off the map, 2 too steep, 3 too rough
+static unsigned char ar_why[AR_N * AR_N];              // why no way: 1 off the map, 2 too steep, 3 too rough, 4 a machine
+static float ar_gx[AR_N * AR_N], ar_gz[AR_N * AR_N];   // the ground's rise per metre in x and z
 static int ar_near[AR_N * AR_N];                       // a network point within JOIN_R it gets on at, -1 none
 static float ar_g[AR_N * AR_N + AR_NET];
 static int ar_from[AR_N * AR_N + AR_NET];
@@ -145,7 +154,20 @@ static int cell_of(float x, float z) {
     return cx < 0 || cz < 0 || cx >= ar_w || cz >= ar_h ? -1 : cx + cz * ar_w;
 }
 
+static bool in_obst(float x, float z) {
+    // planned 1.5 m wider than driving brakes for (machine_ahead()): the grid's corners cut, it never brakes on its way round
+    for (int i = 0; i < g_nobst; i++) if (dxz(x, z, g_obst[i].x, g_obst[i].z) < g_obst[i].r + HALF_W + 1.5f) return true;
+    return false;
+}
 static bool free_at(float x, float z) { return dxz(x, z, ar_sx, ar_sz) < AR_FREE_R || dxz(x, z, ar_tx, ar_tz) < AR_FREE_R; }
+static bool clear_line(float ax, float az, float bx, float bz) {   // no machine on the straight from a to b
+    float l = dxz(ax, az, bx, bz);
+    for (float u = 0; u <= l; u += 1) {
+        float f = l > 0 ? u / l : 0, x = ax + (bx - ax) * f, z = az + (bz - az) * f;
+        if (in_obst(x, z) && !free_at(x, z)) return false;
+    }
+    return true;
+}
 
 // A metre's cost in cell c: the ground's top, its slope across the cell, a bump in it.
 static float cell_cost(int c) {
@@ -156,12 +178,14 @@ static float cell_cost(int c) {
     float cost = INFINITY;
     ar_y[c] = h0, ar_why[c] = 1;
     if (isfinite(h0 + e + w + n + s)) {
+        ar_gx[c] = (e - w) / (2 * q), ar_gz[c] = (n - s) / (2 * q);
         float grade = hypotf(e - w, n - s) / (2 * q), rough = fmaxf(fabsf(e + w - 2 * h0), fabsf(n + s - 2 * h0)) / 2;
         float sg = fmaxf(0, grade - 0.25f), sr = fmaxf(0, rough - 0.3f);
         cost = soil(x, z), ar_why[c] = 0;
         if (free_at(x, z)) {}
         else if (grade > AR_MAX_GRADE) cost = INFINITY, ar_why[c] = 2;
         else if (rough > AR_MAX_ROUGH) cost = INFINITY, ar_why[c] = 3;
+        else if (in_obst(x, z)) cost = INFINITY, ar_why[c] = 4;
         else cost *= (1 + 8 * fmaxf(0, grade - AR_ROAD_GRADE) + 60 * sg * sg) * (1 + 2 * rough + 20 * sr * sr);
     }
     return ar_cost[c] = cost;
@@ -256,7 +280,7 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
     };
     ar_g[src] = 0, ar_rev[src] = 0, ar_from[src] = -1, pq.push({0, src});
     int entry = entry_node(x, z, 0);   // the network stick it would have taken before: always a way onto it
-    int looked = 0, steps = 0, near_c = src;
+    int looked = 0, steps = 0, tilts = 0, near_c = src;
     while (!pq.empty() && !ar_done[dst]) {
         int u = pq.top().second;
         pq.pop();
@@ -277,15 +301,22 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
                         steps++;   // a cliff between the two
                         continue;
                     }
-                    relax(u, v, l * (cu + cv) / 2, 0);
+                    // across the way: the slope sideways, where it could tip
+                    float side = fabsf(((ar_gx[u] + ar_gx[v]) * -dz + (ar_gz[u] + ar_gz[v]) * dx) / 2) / (dx && dz ? 1.4142f : 1);
+                    int fr = free_at(vx(v), vz(v)) || free_at(ux, uz);
+                    if (side > SIDE_MAX && !fr) {
+                        tilts++;
+                        continue;
+                    }
+                    relax(u, v, l * (cu + cv) / 2 * (fr ? 1 : 1 + 12 * fmaxf(0, side - 0.1f)), 0);
                 }
             if (ar_near[u] >= 0 && isfinite(cu)) relax(u, NV0 + ar_near[u], dxz(ux, uz, nv_x[ar_near[u]], nv_z[ar_near[u]]) * cu + JOIN_COST, 0);
-            if (u == src && entry >= 0) relax(u, NV0 + entry, dxz(ux, uz, nodes[entry].x, nodes[entry].z) * SOIL_DEFAULT, 0);
+            if (u == src && entry >= 0 && clear_line(ux, uz, nodes[entry].x, nodes[entry].z)) relax(u, NV0 + entry, dxz(ux, uz, nodes[entry].x, nodes[entry].z) * SOIL_DEFAULT, 0);
         } else {
             int k = u - NV0;
             for (int i = ne_start[k]; i < ne_start[k + 1]; i++) {
                 const ArNe &e = ne[i];
-                if (!e.g) continue;
+                if (!e.g || (in_obst(nv_x[e.to], nv_z[e.to]) && !free_at(nv_x[e.to], nv_z[e.to]))) continue;
                 int rev = e.g == 2 || (e.g == 3 && ar_rev[u]);
                 relax(u, NV0 + e.to, e.len * s_net_cost * (rev ? 3 : 1), rev);
             }
@@ -301,11 +332,11 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
         }
     }
     if (!ar_done[dst]) {   // why: the cells it could not go on to, and how near it came
-        int why[4] = {0};
+        int why[5] = {0};
         for (int c = 0; c < nc; c++) if (!isnan(ar_cost[c]) && !isfinite(ar_cost[c])) why[ar_why[c]]++;
         ml_log("autopilot: no way over the ground from %.0f,%.0f to %.0f,%.0f (%d cells of %.1f m looked at; nearest %.0f,%.0f, "
-               "%.0f m short; cells too steep %d, too rough %d, off the map %d; cliffs between cells %d)", x, z, tx, tz, looked,
-               ar_cs, vx(near_c), vz(near_c), dxz(vx(near_c), vz(near_c), tx, tz), why[2], why[3], why[1], steps);
+               "%.0f m short; cells too steep %d, too rough %d, off the map %d, machines %d; cliffs between cells %d, too steep sideways %d)", x, z, tx, tz, looked,
+               ar_cs, vx(near_c), vz(near_c), dxz(vx(near_c), vz(near_c), tx, tz), why[2], why[3], why[1], why[4], steps, tilts);
         return 0;
     }
     // the way back from the goal; then straights over the ground where they cost no more, corners rounded
@@ -369,6 +400,81 @@ static int route(float x, float z, float tx, float tz, Node *W, int *wr, int max
            "steepest %.0f %%; ground at the start: %s, density %.2f", total, on_net, out, looked, ar_cs,
            ((double)clock() / CLOCKS_PER_SEC - t0) * 1000, steep * 100, nm, dens);
     return out;
+}
+
+// Whether a turn plan() joins the way with (Reeds-Shepp) keeps to cells the last route() found a way over: no
+// cliff, hillside it tips on, or machine. Always, when plan() did not use route().
+static int ar_live;
+static bool rs_ok(const Rs &p) {
+    if (!ar_live) return true;
+    bool ok = true;
+    rs_walk(p, 1, [&](float x, float z, float, int) {
+        int c = ok ? cell_of(x, z) : -1;
+        if (c >= 0 && !isfinite(cell_cost(c))) ok = false;
+    });
+    return ok;
+}
+
+// ---- driving safely: slopes it could tip on, machines in the way ----
+
+// The slope sideways to heading hx, hz (a unit vector) at x, z: over 2 m each way, a heap's edge not a slope.
+static float side_slope(float x, float z, float hx, float hz) {
+    float e = ap_ground(x + 2, z), w = ap_ground(x - 2, z), n = ap_ground(x, z + 2), s = ap_ground(x, z - 2);
+    if (!isfinite(e + w + n + s)) return 0;
+    return fabsf((e - w) / 4 * -hz + (n - s) / 4 * hx);
+}
+
+// The first point of a planned way, past its first 5 m, where it would stand on a slope steeper sideways than
+// SIDE_MAX (a turn round on a hillside): its index, -1 none.
+static int way_tips(const Way *p, int n) {
+    float s = 0;
+    for (int k = 1; k < n; k++) {
+        float l = dxz(p[k - 1].x, p[k - 1].z, p[k].x, p[k].z);
+        s += l;
+        if (s < 5 || l < 0.05f) continue;
+        if (side_slope(p[k].x, p[k].z, (p[k].x - p[k - 1].x) / l, (p[k].z - p[k - 1].z) / l) > SIDE_MAX) return k;
+    }
+    return -1;
+}
+
+// The site's machines and people other than self as circles: a hauler (its position the front's middle) three
+// along its length, a walker a small one, others one 3 m round. None within ignore_r of ignore_x, z (the excavator
+// at the load stick, haulers there: taken() waits for those). Their number in o.
+static int machines_around(uintptr_t self, float ignore_x, float ignore_z, float ignore_r, Obst *o, int max) {
+    size_t n = 0;
+    uintptr_t *b = g_site ? ml_machines(g_site, &n) : 0;
+    int k = 0;
+    for (size_t i = 0; b && i < n && k + 3 <= max; i++) {
+        if (!b[i] || b[i] == self) continue;
+        Pose p = pose(b[i]);
+        float yaw = ml_yaw(b[i]), fx = sinf(yaw), fz = cosf(yaw), x = (float)p.x, z = (float)p.z;
+        Obst c[3];
+        int nc = 0;
+        if (ml_is_walker(b[i])) c[nc++] = {x, z, 0.6f};
+        else if (payload_t(b[i]) >= 0) for (float o_ : {1.0f, -2.5f, -6.0f}) c[nc++] = {x + fx * o_, z + fz * o_, 2.0f};
+        else c[nc++] = {x, z, 3.0f};
+        for (int q = 0; q < nc; q++) if (dxz(c[q].x, c[q].z, ignore_x, ignore_z) >= ignore_r) o[k++] = c[q];
+    }
+    return k;
+}
+
+// How far along d's way ahead of x, z (from point d.i on) the first machine in the way is: where its circle comes
+// within HALF_W of the way. 1e9 none within 60 m. One beside it now (the excavator it leaves) does not count.
+static float machine_ahead(const Drive &d, float x, float z, const Obst *o, int no) {
+    float best = 1e9f;
+    for (int q = 0; q < no; q++) {
+        if (dxz(x, z, o[q].x, o[q].z) < o[q].r + HALF_W + 1) continue;
+        float s_ = 0, px_ = x, pz_ = z;
+        for (int k = d.i; k < d.np && s_ < 60 && s_ < best; k++) {
+            float l = dxz(px_, pz_, d.path[k].x, d.path[k].z);
+            for (float u = 0; u < l; u += 1) {
+                float f = u / l, wx = px_ + (d.path[k].x - px_) * f, wz = pz_ + (d.path[k].z - pz_) * f;
+                if (dxz(wx, wz, o[q].x, o[q].z) < o[q].r + HALF_W) { best = fminf(best, s_ + u); break; }
+            }
+            s_ += l, px_ = d.path[k].x, pz_ = d.path[k].z;
+        }
+    }
+    return best;
 }
 
 #ifdef AP_SELFTEST
@@ -463,6 +569,14 @@ static void autopath_check(void) {
     n = route(40, 40, 160, 160, W, wr, MAX_NODES);
     printf("route over ruts: %d points, %.1f m off the line\n", n, widest(n));
     assert(n >= 2 && widest(n) < 3);
+    // a hillside (rise 0.44 in x): along z, or diagonally, it would tip (sideways 0.44, 0.31): no way
+    s_test_ground = [](float x, float) { return 0.44f * x; };
+    n = route(100, 40, 100, 160, W, wr, MAX_NODES);
+    printf("route along a hillside: %s\n", n ? "a way" : "no way");
+    assert(n == 0);
+    static Way hw[3] = {{100, 0, 0, 0}, {100, 10, 0, 0}, {100, 20, 0, 0}}, uw[3] = {{0, 0, 0, 0}, {10, 0, 0, 0}, {20, 0, 0, 0}};
+    printf("a way along it tips at point %d, one up it at %d\n", way_tips(hw, 3), way_tips(uw, 3));
+    assert(way_tips(hw, 3) == 1 && way_tips(uw, 3) < 0);
     s_test_soil = 0, s_test_ground = 0, nn = nn0, nl = nl0;
 }
 #endif
