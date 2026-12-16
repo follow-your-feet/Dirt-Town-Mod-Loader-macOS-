@@ -12,6 +12,8 @@
 //   view I D DEG   the player's walker put D m from machine I, on bearing DEG from it, facing it
 //   machines       each machine's place
 //   cam X Y Z TX TY TZ   the game's view from X Y Z toward TX TY TZ, until "cam off"
+//   puppet I TICKS NAME=V ...   machine I's input record for TICKS ticks: throttle steer lift tilt brake slew reach
+//   trace I N [B]  every N ticks machine I's place, joints and tool (B: its bucket's machine), 0 stops
 //   quit           leave the game
 #include "macloader.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -185,6 +187,90 @@ static void cam(const char *arg) {
            g_cam_ang[1], f0[0], f0[1], f0[2], f1[0], f1[1], f1[2], fp[1]);
 }
 
+// A machine's levers held, and its state logged: the class's step (vtable slot 3) wrapped, as the autopilot does.
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+typedef uint64_t (*StepFn)(void *, void *, void *, double);
+static struct { void **vt; StepFn orig; } g_vts[16];
+static int g_nvt, g_pup = -1, g_pup_t, g_tr = -1, g_tr_n, g_tr_b = -1, g_tick;
+static float g_pup_in[0xe4 / 4];
+static uint8_t g_pup_set[0xe4 / 4];
+static void fwd3(uintptr_t m, float f[3]) {
+    typedef struct { uint64_t lo, hi; } Fwd;
+    Fwd r = ((Fwd (*)(uintptr_t))(*(void ***)m)[0x120 / 8])(m);
+    float v[4];
+    memcpy(v, &r, 16), memcpy(f, v, 12);
+}
+static uintptr_t machine(int i) {
+    size_t n;
+    uintptr_t *b = g_site ? ml_machines(g_site, &n) : 0;
+    return b && i >= 0 && (size_t)i < n ? b[i] : 0;
+}
+static void trace(uintptr_t m) {
+    double p[3];
+    float f[3];
+    ml_pose(m, p), fwd3(m, f);
+    char k[16] = "", line[700];
+    snprintf(k, sizeof k, "%.15s", (const char *)m + 8);
+    int n = snprintf(line, sizeof line, "tk: T %d %s pos %.2f %.2f %.2f fwd %.2f %.2f %.2f", g_tick, k, p[0], p[1], p[2], f[0], f[1], f[2]);
+    if (!strncmp(k, "excavator", 9)) {
+        const float *j = (const float *)(m + 0x1284), *hf = (const float *)(m + 0x11e0), *hu = (const float *)(m + 0x11d0);
+        const double *pin = (const double *)(m + 0x1260), *lip = (const double *)(m + 0x1960);
+        n += snprintf(line + n, sizeof line - n, " j %.3f %.3f %.3f %.3f house %.2f %.2f %.2f up %.3f %.3f %.3f pin %.2f %.2f %.2f lip %.2f %.2f %.2f",
+                      j[0], j[1], j[2], j[3], hf[0], hf[1], hf[2], hu[0], hu[1], hu[2], pin[0], pin[1], pin[2], lip[0], lip[1], lip[2]);
+    } else if (!strncmp(k, "large_loader", 12))
+        n += snprintf(line + n, sizeof line - n, " lift %.3f tilt %.3f", *(float *)(m + 0x1354), *(float *)(m + 0x1358));
+    uintptr_t b = machine(g_tr_b);
+    if (b) {
+        ml_pose(b, p), fwd3(b, f);
+        n += snprintf(line + n, sizeof line - n, " tool %.2f %.2f %.2f fwd %.2f %.2f %.2f", p[0], p[1], p[2], f[0], f[1], f[2]);
+    }
+    ml_log("%s", line);
+}
+static uint64_t my_step(void *m, void *ctx, void *input, double dt) {
+    StepFn orig = 0;
+    for (int i = 0; i < g_nvt; i++) if (g_vts[i].vt == *(void ***)m) orig = g_vts[i].orig;
+    if ((uintptr_t)m == machine(g_tr) && g_tr_n > 0 && g_tick % g_tr_n == 0) trace((uintptr_t)m);
+    if ((uintptr_t)m != machine(g_pup) || g_pup_t <= 0 || !input) return orig(m, ctx, input, dt);
+    uint8_t in[0xe4];
+    memcpy(in, input, sizeof in);
+    for (int i = 0; i < 0xe4 / 4; i++) if (g_pup_set[i]) memcpy(in + 4 * i, &g_pup_in[i], 4);
+    uint8_t *mode = (uint8_t *)m + 0xca4, was = *mode;
+    *mode = 2;
+    uint64_t r = orig(m, ctx, in, dt);
+    if (*mode == 2) *mode = was;
+    if (--g_pup_t == 0) ml_log("tk: puppet done at tick %d", g_tick);
+    return r;
+}
+static void hook_class(uintptr_t m) {
+    void **v = *(void ***)m;
+    for (int i = 0; i < g_nvt; i++) if (g_vts[i].vt == v) return;
+    if (g_nvt == 16) return;
+    mach_vm_address_t page = (uintptr_t)&v[3] & ~(uintptr_t)0x3fff;
+    if (mach_vm_protect(mach_task_self(), page, 0x4000, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) return;
+    g_vts[g_nvt].vt = v, g_vts[g_nvt].orig = (StepFn)v[3], g_nvt++;
+    v[3] = (void *)my_step;
+    mach_vm_protect(mach_task_self(), page, 0x4000, 0, VM_PROT_READ);
+}
+static void puppet(const char *arg) {
+    static const struct { const char *name; int off; } F[] = {{"throttle", 0}, {"steer", 4}, {"lift", 8}, {"tilt", 0xc},
+        {"brake", 0x10}, {"handbrake", 0x14}, {"slew", 0x18}, {"reach", 0x1c}, {"left", 0x30}, {"right", 0x34}};
+    int used = 0;
+    if (sscanf(arg, "%d %d%n", &g_pup, &g_pup_t, &used) != 2 || !machine(g_pup)) { g_pup = -1; return; }
+    memset(g_pup_set, 0, sizeof g_pup_set);
+    char name[32];
+    float v;
+    for (arg += used; sscanf(arg, " %31[a-z]=%f%n", name, &v, &used) == 2; arg += used)
+        for (size_t i = 0; i < sizeof F / sizeof *F; i++)
+            if (!strcmp(name, F[i].name)) g_pup_in[F[i].off / 4] = v, g_pup_set[F[i].off / 4] = 1;
+    hook_class(machine(g_pup));
+}
+static void trace_cmd(const char *arg) {
+    g_tr_b = -1;
+    if (sscanf(arg, "%d %d %d", &g_tr, &g_tr_n, &g_tr_b) < 2 || !machine(g_tr)) { g_tr = -1; return; }
+    hook_class(machine(g_tr));
+}
+
 // One command a frame, in order; a click or a wait holds the next ones back.
 static char g_q[64][4096];
 static int g_nq, g_wait;
@@ -196,6 +282,7 @@ static void commands(void) {
         unlink(g_cmd);
     }
     if (g_wait > 0) { g_wait--; return; }
+    if (g_pup_t > 0) return;   // the next command once the puppet's levers are let go
     if (!g_nq) return;
     static char line[4096];
     memcpy(line, g_q[0], sizeof line);
@@ -209,6 +296,8 @@ static void commands(void) {
     else if (!strncmp(line, "view ", 5)) view(line + 5);
     else if (!strcmp(line, "machines")) machines();
     else if (!strncmp(line, "cam ", 4)) cam(line + 4);
+    else if (!strncmp(line, "puppet ", 7)) puppet(line + 7);
+    else if (!strncmp(line, "trace ", 6)) trace_cmd(line + 6);
     else if (sscanf(line, "click %f %f", &g_click[0], &g_click[1]) == 2) g_click_t = 9;
     else if (!strcmp(line, "quit")) { ml_log("tk: quit"); exit(0); }
     else if (*line) ml_log("tk: unknown '%s'", line);
@@ -238,7 +327,7 @@ static void frame(void) {
 static void step(uintptr_t site) {
     g_site = site;
     cam_apply();
-    g_steps++;
+    g_steps++, g_tick++;
     if (g_in || g_speed < 2) return;
     g_in = 1;
     for (int i = 1; i < g_speed; i++) ((void (*)(uintptr_t))(SITE_STEP + ml_slide()))(site);

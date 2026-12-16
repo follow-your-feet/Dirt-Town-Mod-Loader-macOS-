@@ -1,0 +1,12 @@
+wait 120
+cam 52 36 50 40 31 44
+trace 0 20 5
+puppet 0 150 lift=1
+puppet 0 150 lift=-1
+puppet 0 120 reach=1
+puppet 0 240 reach=-1
+puppet 0 100 tilt=1
+puppet 0 200 tilt=-1
+puppet 0 90 slew=1
+puppet 0 90 slew=-1
+trace 0 0
