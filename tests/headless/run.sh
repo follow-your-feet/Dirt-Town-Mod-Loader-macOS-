@@ -28,6 +28,7 @@ codesign -s - -f "$root/mods/testkit/testkit.dylib" 2>/dev/null
 cp -R build/mods/autopilot/ "$root/mods/autopilot/"
 cp build/libdtmodloader.dylib "$root/"
 cp tests/headless/autopilot-*.txt "$root/mods/autopilot/"   # the test sites' jobs, as authored
+[ -n "$TK_JOBS" ] && cp "$TK_JOBS" "$root/mods/autopilot/autopilot-aptest.txt"   # other jobs for the site
 rm -f "$dt/$acct"/saves/*.save   # each run from the site as authored
 [ -f build/libdtdev.dylib ] && cp build/libdtdev.dylib "$root/"
 # the account: the player's bindings, a small window, no sound

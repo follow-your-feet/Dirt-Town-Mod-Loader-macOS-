@@ -307,6 +307,18 @@ along that. Joints: floats in rad at `machine + 0x1354` (arms: -0.717 down, 0.76
 tilt > 0 curls back. Arms down and tilt 0 lay the floor on the ground, the edge 5.9 m ahead of the machine's
 position. Tipped out with the arms at 0.5 rad the edge is 2.3 m up, 2.3 m ahead of the front tyres: over a hauler's
 rail (1.6 m). Driven flat into a heap at 1.2 m/s it is full (3 to 6 m³ heaped) within a metre or two.
+With 5 t in the bucket and the arms all the way up it falls over where the ground slopes 0.3 across it, or turning
+hard: the autopilot raises the bucket only standing level and square at the hauler. A 6 m³ bucket is 4.8 t in a
+hauler's bed; the bed takes one, not two.
+
+### Steering a hauler
+
+The joint follows the lever with no lag worth modelling: its angle is steer × lock (0.785 rad). What made a hauler
+weave was the law, not a delay: steered from the rear bogie with a short look-ahead the aim is hardly a metre ahead
+of the nose, and the rear swings out first as the joint turns. Steered from the front axle (0.425 m behind the
+machine's position) to a point on the path 2.5 m + 0.6 s ahead of it, the joint set for that arc
+(asin(κ·2.58/√(1+κ²·1.025²)) + atan(κ·1.025)), it holds a rounded course within 0.7 m on average; the rear trails up
+to 0.9 m inside a 6.5 m turn (tests/headless/drive.tk).
 
 ## Grade sticks and the dozer
 
