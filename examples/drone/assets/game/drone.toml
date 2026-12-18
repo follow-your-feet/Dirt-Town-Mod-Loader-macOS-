@@ -1,0 +1,107 @@
+# The drone: one body, drawn by the model (model/make_drone.py packed into drone.mesh); its boxes only collide. The
+# format asks a seat for an engine and a drive, so the landing gear is a tiny track pair whose drive is never asked;
+# the loader's drone mod flies it from the three controls below.
+name = "Drone"
+
+[[body]]
+name = "frame"
+part = "drone"
+mass = 60
+inertia_box = [0.6125, 0.14, 0.6125]
+sleeps = false
+shape = [
+  { box = [0.21, 0.105, 0.28], at = [0, 0, 0] },
+  { box = [0.0438, 0.035, 0.63], at = [0, 0.0525, 0], rot_deg = [0, 45, 0] },
+  { box = [0.0438, 0.035, 0.63], at = [0, 0.0525, 0], rot_deg = [0, -45, 0] },
+  { box = [0.245, 0.0175, 0.245], at = [0.4463, 0.1225, 0.4463] },
+  { box = [0.245, 0.0175, 0.245], at = [-0.4463, 0.1225, 0.4463] },
+  { box = [0.245, 0.0175, 0.245], at = [0.4463, 0.1225, -0.4463] },
+  { box = [0.245, 0.0175, 0.245], at = [-0.4463, 0.1225, -0.4463] },
+  { box = [0.07, 0.07, 0.07], at = [0, -0.035, 0.3325] },
+]
+
+[model]
+file = "drone.mesh"
+rig = "drone_rig.toml"
+lit = ["led_"]
+color = [0.93, 0.93, 0.91]
+
+[model.paint]
+shell = [0.93, 0.93, 0.91]
+accent = [0.96, 0.42, 0.08]
+
+[scripts]
+render = "drone_render.luau"
+
+# The render script's figures: it turns the airframe toward where the drone flies once it flies faster than
+# turn_from m/s, easing at turn_ease per second and never faster than turn_rate degrees a second; prop_rate is the
+# props' degrees a second while the engine runs.
+[tune]
+turn_from = { value = 1.0, min = 0.1, max = 10.0 }
+turn_ease = { value = 6.0, min = 0.5, max = 30.0 }
+turn_rate = { value = 400.0, min = 30.0, max = 1440.0 }
+prop_rate = { value = 2600.0, min = 0.0, max = 10000.0 }
+
+[[track_pair]]
+name = "skids"
+x = 0.28
+axle_y = -0.3325
+stations = 2
+spacing = 0.42
+radius = 0.105
+width = 0.105
+wear = 0
+keyed = 0
+compact_depth = 0.05
+
+[[engine]]
+name = "engine"
+seat = "pilot"
+start_s = 0.2
+idle_rpm = 3000
+rated_rpm = 9000
+power = 2000
+
+[[hydrostatic_drive]]
+name = "drive"
+engine = "engine"
+tracks = "skids"
+left = 0
+right = 0
+rimpull = 1500
+top_speed = 0.5
+
+[[seat]]
+name = "pilot"
+body = "frame"
+eye = [0.0, -0.035, 0.42]
+fov_deg = 90
+chase_set = "drive"
+chase_distance_scale = 0.5
+chase_speed_full = 15
+
+# The loader's drone mod reads these three: up and down, ahead and back, right and left, each against where the
+# camera looks.
+[[control]]
+name = "climb"
+label = "Climb"
+kind = "axis"
+ends = ["down", "up"]
+key = "LMB / RMB"
+pad = "RT / LT"
+
+[[control]]
+name = "ahead"
+label = "Fly ahead"
+kind = "axis"
+ends = ["back", "ahead"]
+key = "W / S"
+pad = "-LS y"
+
+[[control]]
+name = "aside"
+label = "Fly aside"
+kind = "axis"
+ends = ["left", "right"]
+key = "D / A"
+pad = "LS x"

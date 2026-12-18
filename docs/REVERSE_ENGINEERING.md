@@ -365,3 +365,31 @@ does both with ImGui's display size, and the inverse: `ml_to_screen`, `ml_screen
 
 Track flags (`player.belt_flags`): eight tracks, one per colour, 0x38 bytes each, gates of 0x14 bytes (two poles'
 x, z); placing checks in `0x1002f7c0c`.
+
+## The drone
+
+Build 35805539. `examples/drone` flies an official (format 2) item by setting its Jolt body's motion.
+
+- A rig machine (format 2) keeps its bodies' records in a `std::vector` at `machine + 0x1b40`, 0xe0 bytes each:
+  `+0` the Jolt `BodyID`, `+0x40` the forward, `+0x60` the position (doubles). Its pose (vtable `0xf0`) and forward
+  (`0x130`) read them. The rig's step (vtable slot 3, `0x10015836c`) is handed no time: its `d0` reads 0. A site
+  step is 1/60 s (a set velocity moved the body by v/60 a tick).
+- Jolt is built with double precision. Body: `+0` position (double, the centre of mass), `+0x20` rotation (float x, y,
+  z, w), `+0x58` `MotionProperties *`, `+0x80` `BodyID`. MotionProperties: `+0` linear velocity, `+0x10` angular,
+  `+0x58` inverse mass, `+0x5c`/`+0x60` damping, `+0x6c` gravity factor, `+0x70` index among the active bodies
+  (`0xffffffff` asleep). Writing the velocities there is what `Body::SetLinearVelocity` does.
+- The physics: `site + 0x4820`, whose `+0x28` points to an object holding the `PhysicsSystem *` at `+0x38`; its
+  `BodyInterface` is at `+0x1a0` (`{lock interface, BodyManager *, broad phase}`), the `BodyManager` starts with its
+  `Array<Body *>` (`size`, `capacity`, `data`): body = `data[id & 0x7fffff]`, freed when bit 0 is set.
+- `0x100349ab8(site + 0x4820, BodyID, bool)` wakes (1) or puts to sleep a body, what the site's `wake` (`0x1009478dc`)
+  calls for resting machines. A machine nobody sits in rests asleep; the drone wakes its body each tick it flies.
+- The station's delivery: `int 0x10093a170(Site *, const std::string &class, std::string *why, bool)` ("spawn beside"),
+  a mod item by its id; the test kit's `buy`. A site recipe's `machine` row takes no mod item.
+- The seat's control channels are assumed to be the input record's floats from `+0x50`, in the item file's order
+  (`+0x38`..`+0x4c` are the game's, `+0xd8` the walk); the drone logs each input offset it sees set once.
+
+The drone's look (examples/drone/model/make_drone.py, packed by the official tools/mod_build.py): the body keeps
+one heading in flight, since the chase camera's orbit is reckoned from the machine's heading and a turning body drags
+the camera round with it. The render script turns the model's `airframe` part toward the body-relative velocity
+instead (`Part:turn` about the part's own up, left of forward positive) and spins the props. The skids are a track
+pair; a rig file with a belt of two empty shoe nodes keeps the game from drawing its own tracks.

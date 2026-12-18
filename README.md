@@ -26,6 +26,12 @@ they cannot do yet.
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
   game's own mods folder, built from your game's `data.pack` (model, sounds and picture are the game's, so none
   of them ship here). Its keys start as the dozer's defaults and are set in the game's controls settings.
+- **Example mod, drone** ([examples/drone](examples/drone)): a small quadcopter at the station. In its seat the
+  left stick (W/A/S/D) flies it ahead, back and aside, the way the camera looks; the right trigger (left mouse button) climbs,
+  the left trigger (right mouse button) sinks; the right stick or the mouse looks around as on foot, and the drone
+  turns to where it flies without taking the camera along. With
+  nobody in the seat it drops to its skids. An official (format 2) item the loader writes into the game's mods
+  folder; the flying is the loader's, so without it the drone only stands.
 - **Example mod, autopilot** ([examples/autopilot](examples/autopilot)): road networks of sticks and haul jobs that
   machines work on their own, with nobody in the seat. **0** takes up its tool (slot 0 of the belt); it works as the
   game's grade sticks: walk and look as ever, a stick shows where you aim, a **left click** sets it, joined to the

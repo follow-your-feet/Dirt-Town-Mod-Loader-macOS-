@@ -26,6 +26,7 @@ clang++ -arch arm64 -dynamiclib -undefined dynamic_lookup -framework CoreFoundat
 rm build/obj/testkit.o build/obj/tk_ui.o
 codesign -s - -f "$root/mods/testkit/testkit.dylib" 2>/dev/null
 cp -R build/mods/autopilot/ "$root/mods/autopilot/"
+for m in $TK_MODS; do rm -rf "$root/mods/$m"; cp -R "build/mods/$m" "$root/mods/"; done   # other example mods to test
 cp build/libdtmodloader.dylib "$root/"
 cp tests/headless/autopilot-*.txt "$root/mods/autopilot/"   # the test sites' jobs, as authored
 [ -n "$TK_JOBS" ] && cp "$TK_JOBS" "$root/mods/autopilot/autopilot-aptest.txt"   # other jobs for the site

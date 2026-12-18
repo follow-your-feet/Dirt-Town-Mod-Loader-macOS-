@@ -1,0 +1,14 @@
+# The skids are a track pair the drive never asks. A belt of two empty shoes keeps the game from drawing tracks of
+# its own: the model's landing gear stands where they would.
+[path]
+points = [[0.21, -0.3325], [-0.21, -0.3325], [0.0, -0.4375]]
+
+[[track]]
+node = "shoe_l"
+side = 1
+phase_m = 0.0
+
+[[track]]
+node = "shoe_r"
+side = -1
+phase_m = 0.0

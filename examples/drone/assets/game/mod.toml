@@ -1,0 +1,11 @@
+# A drone: flown by the macOS mod loader's drone code mod, which sets its body's motion each tick. Without the
+# loader it is a small box that stands on its skids.
+format = 2
+id = "drone"
+name = "Drone"
+author = "Follow Your Feet"
+version = 1
+
+[[item]]
+id = "drone"
+file = "drone.toml"

@@ -15,6 +15,9 @@
 //   cam X Y Z TX TY TZ   the game's view from X Y Z toward TX TY TZ, until "cam off"
 //   puppet I TICKS NAME=V ...   machine I's input record for TICKS ticks: throttle steer lift tilt brake slew reach
 //   trace I N [B]  every N ticks machine I's place, joints and tool (B: its bucket's machine), 0 stops
+//   seat I         the local player made machine I's driver (the site's controlled index), for its chase camera
+//   viewlog        the game's view: position, yaw, pitch
+//   buy CLASS      the station delivers a machine of CLASS (a mod item's id too), as the shop's buy button does
 //   quit           leave the game
 #include "macloader.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -314,6 +317,26 @@ static void puppet(const char *arg) {
             if (!strcmp(name, F[i].name)) g_pup_in[F[i].off / 4] = v, g_pup_set[F[i].off / 4] = 1;
     hook_class(machine(g_pup));
 }
+#define BUY ML_GAME_VALUE(0, 0, 0x10093a170)   // int spawn_beside(Site *, const std::string &class, std::string *why, bool): the station's delivery, -1 refused (b358 only)
+static void buy(const char *name) {
+    char s[24] = {0};   // libc++'s short string: the text inline, its length in the last byte
+    size_t n = strlen(name);
+    if (!g_site || !BUY || n > 22) return;
+    memcpy(s, name, n), s[23] = (char)n;
+    int r = ((int (*)(uintptr_t, const void *, void *, int))(BUY + ml_slide()))(g_site, s, 0, 0);
+    ml_log("tk: buy %s: %d", name, r);
+}
+#define SITE_CONTROLLED ML_GAME_VALUE(0x144e4, 0x14774, 0x14844)
+static void seat(const char *a) {
+    int i = atoi(a);
+    if (g_site && machine(i)) *(int *)(g_site + SITE_CONTROLLED) = i, ml_log("tk: seat %d", i);
+}
+static void viewlog(void) {
+    if (!g_site) return;
+    const double *p = (const double *)(g_site - VIEW_BELOW_SITE);
+    const float *a = (const float *)(g_site - VIEW_BELOW_SITE + 32);
+    ml_log("tk: view %.2f %.2f %.2f yaw %.3f pitch %.3f fov %.1f roll %.3f (at %p)", p[0], p[1], p[2], a[0], a[1], a[2], a[3], (void *)p);
+}
 static void trace_cmd(const char *arg) {
     g_tr_b = -1;
     if (sscanf(arg, "%d %d %d", &g_tr, &g_tr_n, &g_tr_b) < 2 || !machine(g_tr)) { g_tr = -1; return; }
@@ -351,6 +374,9 @@ static void commands(void) {
     else if (!strncmp(line, "cam ", 4)) cam(line + 4);
     else if (!strncmp(line, "puppet ", 7)) puppet(line + 7);
     else if (!strncmp(line, "trace ", 6)) trace_cmd(line + 6);
+    else if (!strncmp(line, "buy ", 4)) buy(line + 4);
+    else if (!strncmp(line, "seat ", 5)) seat(line + 5);
+    else if (!strcmp(line, "viewlog")) viewlog();
     else if (sscanf(line, "click %f %f", &g_click[0], &g_click[1]) == 2) g_click_t = 9;
     else if (!strcmp(line, "quit")) { ml_log("tk: quit"); exit(0); }
     else if (*line) ml_log("tk: unknown '%s'", line);
