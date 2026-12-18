@@ -17,10 +17,10 @@
 
 #include "../terrain.h"
 
-#define COL_SET ML_GAME_VALUE(0x1005fe724, 0x10063ecac)   // void set(Map*, u64 id, u64 slot, const Col*)
-#define COL_LAY ML_GAME_VALUE(0x100899114, 0x1008e9f20)   // void lay(Site*, float below, float thickness, u32 cell, u64 material)
-#define SURFACE ML_GAME_VALUE(0x10088c170, 0x1008dcf74)   // float surface(Site*, float x, float z, float below)
-#define AIM 0x9a0   // double x, y, z: the ground point the player aims at
+#define COL_SET ML_GAME_VALUE(0x1005fe724, 0x10063ecac, 0x100646ee4)   // void set(Map*, u64 id, u64 slot, const Col*)
+#define COL_LAY ML_GAME_VALUE(0x100899114, 0x1008e9f20, 0x1008f3470)   // void lay(Site*, float below, float thickness, u32 cell, u64 material)
+#define SURFACE ML_GAME_VALUE(0x10088c170, 0x1008dcf74, 0x1008e64c0)   // float surface(Site*, float x, float z, float below)
+#define AIM ML_GAME_VALUE(0x9a0, 0x9a0, 0x9c0)   // double x, y, z: the ground point the player aims at
 
 // The shovel's size. ponytail: constants, a [shovel] table in a mod file once someone wants to tune them
 #define REACH 1.1f               // metres ahead of the player, when the aim is off

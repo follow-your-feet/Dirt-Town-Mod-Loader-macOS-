@@ -40,9 +40,11 @@ uintptr_t ml_slide(void);
 // The UUID prefix of a supported game, or 0. The loader checks the whole UUID before starting code mods.
 #define ML_GAME_D2C66119 0xD2C66119u
 #define ML_GAME_C490278E 0xC490278Eu
+#define ML_GAME_35805539 0x35805539u
 uint32_t ml_game_build(void);
 // For the two known builds, in release order. Only use after game identification.
-#define ML_GAME_VALUE(beta, staging3) (ml_game_build() == ML_GAME_C490278E ? (staging3) : (beta))
+#define ML_GAME_VALUE(beta, staging3, b358) \
+    (ml_game_build() == ML_GAME_35805539 ? (b358) : ml_game_build() == ML_GAME_C490278E ? (staging3) : (beta))
 // Writes bytes over the game's code. 0 on success.
 int ml_write_code(uintptr_t at, const void *bytes, size_t n);
 // Hooks the game function at target (slid) whose first 16 bytes must equal expect; *original gets a function that

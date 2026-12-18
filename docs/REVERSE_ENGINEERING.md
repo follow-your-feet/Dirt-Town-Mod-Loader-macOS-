@@ -27,6 +27,19 @@ lip a constant 2.53 m from the pin. Unchanged: wheel loader joints `0x1354`/`0x1
 their colours `0x124c`, the aim `0x9a0`, the step's vtable slot 3. SDL's jump table slots for
 `SDL_GetWindowFlags` and `SDL_SetWindowRelativeMouseMode` are `0x1013c8170` and `0x1013c8c60` (the test kit).
 
+## The 18 December update (35805539)
+
+UUID `35805539-00F6-3969-8289-D8FCDB79C175`, ported from staging3 with `re/port.py` and aligned instruction diffs
+of the matched functions (`ML_GAME_VALUE`'s third value). The site grew: its terrain fields, materials and grains
+moved +0x40 (map `0x3760`, materials `0x2fd8`, grains `0x4d70`), the aim and grade sticks +0x20 (`0x9c0`, `0x14e8`,
+colours `0x126c`), the machine lists +0x60 (haulers `0x10f50`, excavators `0x10f68`, loaders `0x10e20`, dozers
+`0x10f38`, carried `0x10e30`), the machine vector `0x14480` (controlled +0x3c4, input records +0x1c8 as before),
+resting bytes `0x23610`. Machines: mode `0xcd4`, grade hold `0x5e4`, carrier `0x1030`, hauler payload `0x13ec`,
+steering `0x1820`, settings `0x1198` (steer_max_deg now at `+0x814`), excavator fields all +0x40 (joints
+`0x1844`, lip `0x1b60`), loader joints `0x1394`. Unchanged: the input record, material records (0x168), the
+vtable layout, the camera view `0xed80` below the site (found live), the column functions' map internals.
+Ground (`0x1008e85c8`) and the blade edge (`0x1002027e0`) have new first bytes; the other checked prologues match.
+
 ## A new build of the game
 
 `re/port.py` finds old addresses in the new build's disassembly by matching the code around them. From 0.2.0 to the

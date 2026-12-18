@@ -51,8 +51,8 @@ static float ap_ground(float x, float z) { return s_test_ground ? s_test_ground(
 #else
 static float ap_ground(float x, float z) { return ground(x, z, NAN); }
 #include "../terrain.h"
-#define G_MATS ML_GAME_VALUE(0x2f78, 0x2f98)   // site's vector of materials, the name first
-#define G_MAT_SIZE ML_GAME_VALUE(0x160u, 0x168u)
+#define G_MATS ML_GAME_VALUE(0x2f78, 0x2f98, 0x2fd8)   // site's vector of materials, the name first
+#define G_MAT_SIZE ML_GAME_VALUE(0x160u, 0x168u, 0x168u)
 struct ApColRef { uint64_t id; uint32_t slot; };
 struct ApCol { float bottom, unused; uint32_t loose, materials; float layer[4]; };
 

@@ -25,6 +25,8 @@ int main(void) {
     assert(ml_identify_game(&image.h) == ML_GAME_D2C66119);
     assert(!uuid_parse("C490278E-6B10-378E-8A72-D769FB52AEDB", image.id.uuid));
     assert(ml_identify_game(&image.h) == ML_GAME_C490278E);
+    assert(!uuid_parse("35805539-00F6-3969-8289-D8FCDB79C175", image.id.uuid));
+    assert(ml_identify_game(&image.h) == ML_GAME_35805539);
 
     image.id.uuid[15] ^= 1;   // matching prefix only
     assert(!ml_identify_game(&image.h));

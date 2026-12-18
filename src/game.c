@@ -21,6 +21,7 @@ uint32_t ml_identify_game(const struct mach_header_64 *h) {
             uuid_unparse_upper(((const struct uuid_command *)cmd)->uuid, uuid);
             if (!strcmp(uuid, "D2C66119-9835-3851-8EDE-4BCA9354C1C6")) return ML_GAME_D2C66119;
             if (!strcmp(uuid, "C490278E-6B10-378E-8A72-D769FB52AEDB")) return ML_GAME_C490278E;
+            if (!strcmp(uuid, "35805539-00F6-3969-8289-D8FCDB79C175")) return ML_GAME_35805539;
             return 0;
         }
         left -= cmd->cmdsize;

@@ -233,7 +233,7 @@ extern "C" void ml_hint(const char *label, const char *key) {
     g_nh++;
 }
 
-#define TR ML_GAME_VALUE(0x100cc2070, 0x100d3f35c)   // const char *translate(const char *en): the game's text for the player's language
+#define TR ML_GAME_VALUE(0x100cc2070, 0x100d3f35c, 0x100d4dd9c)   // const char *translate(const char *en): the game's text for the player's language
 static const uint8_t TR_CODE[16] = {0xf6, 0x57, 0xbd, 0xa9, 0xf4, 0x4f, 0x01, 0xa9,
                                     0xfd, 0x7b, 0x02, 0xa9, 0xfd, 0x83, 0x00, 0x91};
 

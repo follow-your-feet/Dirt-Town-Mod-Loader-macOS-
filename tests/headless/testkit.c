@@ -29,15 +29,15 @@
 #include <unistd.h>
 
 #define STEAM_BASE 76561197960265728ULL
-#define BUTTON ML_GAME_VALUE(0x100ca1068, 0x100d1e360)      // the game's button: int button(const char *label, ...), 1 when clicked
-#define SITE_STEP ML_GAME_VALUE(0x100a44264, 0x100aa2b24)
-#define SDL_FLAGS_SLOT ML_GAME_VALUE(0x101334140, 0x1013c8170)   // SDL's jump table: SDL_GetWindowFlags(SDL_Window *)
-#define SDL_RELMOUSE_SLOT ML_GAME_VALUE(0x101334c30, 0x1013c8c60)   // SDL_SetWindowRelativeMouseMode(SDL_Window *, bool)
+#define BUTTON ML_GAME_VALUE(0x100ca1068, 0x100d1e360, 0x100d2cda0)      // the game's button: int button(const char *label, ...), 1 when clicked
+#define SITE_STEP ML_GAME_VALUE(0x100a44264, 0x100aa2b24, 0x100aaeb00)
+#define SDL_FLAGS_SLOT ML_GAME_VALUE(0x101334140, 0x1013c8170, 0x1013d8190)   // SDL's jump table: SDL_GetWindowFlags(SDL_Window *)
+#define SDL_RELMOUSE_SLOT ML_GAME_VALUE(0x101334c30, 0x1013c8c60, 0x1013d8c80)   // SDL_SetWindowRelativeMouseMode(SDL_Window *, bool)
 
 void tk_mouse(float x, float y);
 void tk_button(int down);
 void tk_dump(uintptr_t site, uintptr_t fn, const char *path);
-#define DUMP ML_GAME_VALUE(0x100b4d9e4, 0x100bba100)   // the game's debug dump (F8)
+#define DUMP ML_GAME_VALUE(0x100b4d9e4, 0x100bba100, 0x100bc9f0c)   // the game's debug dump (F8)
 void tk_size(float out[2]);
 static float g_click[2];
 static int g_click_t;   // frames left of a click: moved there, pressed, let go
@@ -114,8 +114,8 @@ static void shot(const char *path) {
     CFRelease(url), CFRelease(ps);
 }
 
-#define SITE_GRADE 0x14c8   // docs/REVERSE_ENGINEERING.md, "Grade sticks"
-#define PLACE ML_GAME_VALUE(0x100a34000, 0x100a92904)
+#define SITE_GRADE ML_GAME_VALUE(0x14c8, 0x14c8, 0x14e8)   // docs/REVERSE_ENGINEERING.md, "Grade sticks"
+#define PLACE ML_GAME_VALUE(0x100a34000, 0x100a92904, 0x100a9e834)
 static uintptr_t g_site;
 typedef struct { float x, z, mark, foot; int32_t steps; uint32_t id; } GStick;
 static void sticks(const char *arg) {
@@ -174,7 +174,7 @@ static void forward(float yaw, float pitch, float f[3]) {
     uint8_t v[64] = {0};
     float a[4] = {yaw, pitch, 55, 0};
     memcpy(v + 32, a, 16);
-    TkCamera c = ((TkCamera (*)(const void *, float, float))(ML_GAME_VALUE(0x10065dd84, 0x1006acae0) + ml_slide()))(v, 960, 600);
+    TkCamera c = ((TkCamera (*)(const void *, float, float))(ML_GAME_VALUE(0x10065dd84, 0x1006acae0, 0x1006b4fbc) + ml_slide()))(v, 960, 600);
     memcpy(f, c.b + 0x20, 12);
 }
 static void cam(const char *arg) {
@@ -263,12 +263,12 @@ static void trace(uintptr_t m) {
     snprintf(k, sizeof k, "%.15s", (const char *)m + 8);
     int n = snprintf(line, sizeof line, "tk: T %d %s pos %.2f %.2f %.2f fwd %.2f %.2f %.2f", g_tick, k, p[0], p[1], p[2], f[0], f[1], f[2]);
     if (!strncmp(k, "excavator", 9)) {
-        const float *j = (const float *)(m + ML_GAME_VALUE(0x1284, 0x1804)), *hf = (const float *)(m + ML_GAME_VALUE(0x11e0, 0x1760)), *hu = (const float *)(m + ML_GAME_VALUE(0x11d0, 0x1750));
-        const double *pin = (const double *)(m + ML_GAME_VALUE(0x1260, 0x17e0)), *lip = (const double *)(m + ML_GAME_VALUE(0x1960, 0x1b20));
+        const float *j = (const float *)(m + ML_GAME_VALUE(0x1284, 0x1804, 0x1844)), *hf = (const float *)(m + ML_GAME_VALUE(0x11e0, 0x1760, 0x17a0)), *hu = (const float *)(m + ML_GAME_VALUE(0x11d0, 0x1750, 0x1790));
+        const double *pin = (const double *)(m + ML_GAME_VALUE(0x1260, 0x17e0, 0x1820)), *lip = (const double *)(m + ML_GAME_VALUE(0x1960, 0x1b20, 0x1b60));
         n += snprintf(line + n, sizeof line - n, " j %.3f %.3f %.3f %.3f house %.2f %.2f %.2f up %.3f %.3f %.3f pin %.2f %.2f %.2f lip %.2f %.2f %.2f",
                       j[0], j[1], j[2], j[3], hf[0], hf[1], hf[2], hu[0], hu[1], hu[2], pin[0], pin[1], pin[2], lip[0], lip[1], lip[2]);
     } else if (!strncmp(k, "large_loader", 12))
-        n += snprintf(line + n, sizeof line - n, " lift %.3f tilt %.3f", *(float *)(m + 0x1354), *(float *)(m + 0x1358));
+        n += snprintf(line + n, sizeof line - n, " lift %.3f tilt %.3f", *(float *)(m + ML_GAME_VALUE(0x1354, 0x1354, 0x1394)), *(float *)(m + ML_GAME_VALUE(0x1358, 0x1358, 0x1398)));
     uintptr_t b = machine(g_tr_b);
     if (b) {
         ml_pose(b, p), ml_forward(b, f);
@@ -284,7 +284,7 @@ static uint64_t my_step(void *m, void *ctx, void *input, double dt) {
     uint8_t in[0xe4];
     memcpy(in, input, sizeof in);
     for (int i = 0; i < 0xe4 / 4; i++) if (g_pup_set[i]) memcpy(in + 4 * i, &g_pup_in[i], 4);
-    uint8_t *mode = (uint8_t *)m + 0xca4, was = *mode;
+    uint8_t *mode = (uint8_t *)m + ML_GAME_VALUE(0xca4, 0xca4, 0xcd4), was = *mode;
     *mode = 2;
     uint64_t r = orig(m, ctx, in, dt);
     if (*mode == 2) *mode = was;

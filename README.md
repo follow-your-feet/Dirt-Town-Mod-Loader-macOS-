@@ -7,8 +7,8 @@ is back to normal.
 The game's own mods (the `mods` folder of your profile, format 2) keep working as before. This loader adds what
 they cannot do yet.
 
-> Tested on Apple Silicon with the 14 December 2026 beta (`D2C66119`) and staging3 (Steam build 27427751,
-> `C490278E`). The loader checks the full executable UUID at startup. On an unknown build it logs the mismatch
+> Tested on Apple Silicon with the 14 December 2026 beta (`D2C66119`), staging3 (Steam build 27427751,
+> `C490278E`) and the 18 December 2026 update (`35805539`). The loader checks the full executable UUID at startup. On an unknown build it logs the mismatch
 > and skips code mods. Data overrides still work.
 
 ## What it does
@@ -149,7 +149,7 @@ the loader skips its step and frame functions and calls its `ML_MOD_SWITCHED(int
 the rest.
 
 Prefer the loader's machine and camera functions. When a mod needs game addresses or field offsets, select
-them with `ML_GAME_VALUE(beta, staging3)` or check `ml_game_build()` and return early on builds the mod
+them with `ML_GAME_VALUE(beta, staging3, b358)` or check `ml_game_build()` and return early on builds the mod
 doesn't support. Check the code bytes before patching or hooking (`ml_hook` does this). Update the bundled
 mods along with the loader. Older mods that use their own offsets may still assume the December 14 layout.
 
