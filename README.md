@@ -17,6 +17,9 @@ they cannot do yet.
   files, sounds. Put the file in `mods/<your_mod>/override/<path in the game data>`.
 - **Code mods:** a `.dylib` per mod, `mods/<name>/<name>.dylib`, with an API to hook the game's code, run on
   each game step and draw with the game's own Dear ImGui: [include/macloader.h](include/macloader.h).
+- **[Machine delivery](examples/spawner)** (single player, staging3 `C490278E` only). Press **F10** on foot to
+  search the station for vehicles and attachments, including loaded Workshop items. Order at the station,
+  bring a machine beside you or send it back. Free delivery is on by default for F10 orders.
 - **Example mod, the shovel** ([examples/shovel](examples/shovel)): on foot, press **9** to take it up (slot 9
   on the tool belt), then **left click** where you aim: the first click digs a small heap of soil (about
   0.06 m³), the next lays it down there. Press 1 to 8 to put it away. Its key can be changed in the game's
@@ -185,6 +188,7 @@ It runs separately from the app release and requires a disposable game copy.
 ./build.sh app                                 # the app and its release zip
 DT_LOADER_UI_TRACE=1 ./run.sh                  # logs the game's Dear ImGui windows whenever they change
 clang -Wall -Wextra tests/game_test.c src/game.c -o build/game_test && build/game_test
+clang++ -std=c++17 -Iinclude tests/spawner_test.cpp -o build/spawner_test && build/spawner_test
 clang++ -std=c++17 -DAP_SELFTEST -Iinclude -Ithird_party/imgui examples/autopilot/autopilot.cpp -o build/aptest
 (cd build && ./aptest && AP_STAGING3=1 ./aptest)
 clang -O2 -Wall -o build/pack_test tests/pack_test.c src/pack.c -lz
