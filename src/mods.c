@@ -13,12 +13,21 @@ static struct {
     char name[256];
     int on;
     void (*switched)(int on);
+    unsigned (*station_limits)(void);
 } g_mods[64];
 static int g_n;
 static char g_dir[1024];
 int ml_starting = -1;   // the mod whose ml_mod_start runs: what it registers is its own
 
 int ml_mod_on(int mod) { return mod < 0 || g_mods[mod].on; }
+
+unsigned ml_station_limits(void) {
+    unsigned flags = 0;
+    for (int i = 0; i < g_n; ++i)
+        if (g_mods[i].on && g_mods[i].station_limits)
+            flags |= g_mods[i].station_limits();
+    return flags;
+}
 
 static int start(const char *name) {
     char dir[1024], lib[1300];
@@ -35,6 +44,7 @@ static int start(const char *name) {
     snprintf(g_mods[i].name, sizeof g_mods[i].name, "%s", name);
     g_mods[i].on = 1;
     g_mods[i].switched = (void (*)(int))dlsym(h, "ml_mod_switched");
+    g_mods[i].station_limits = (unsigned (*)(void))dlsym(h, "ml_mod_station_limits");
     ml_log("mod %s: started", name);
     ml_starting = i;
     fn(dir);

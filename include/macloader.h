@@ -30,6 +30,16 @@ extern "C" {
 // here. ML_MOD_SWITCHED(int on) { ... }
 #define ML_MOD_SWITCHED ML_EXTERN_C __attribute__((visibility("default"))) void ml_mod_switched
 
+// Optional restrictions for the solo F10 catalog. Enabled
+// mods contribute flags at request time. The game's own board is separate.
+#define ML_MOD_STATION_LIMITS ML_EXTERN_C __attribute__((visibility("default"))) unsigned ml_mod_station_limits
+enum {
+    ML_STATION_NO_BESIDE = 1,
+    ML_STATION_NO_REFUND = 2,
+    ML_STATION_BOARD_DELIVERY = 4
+};
+unsigned ml_station_limits(void);
+
 // Writes a line to macloader.log.
 void ml_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // A file of the game's own data.pack (as the game ships it, without overrides), e.g. "machines/dozer.mesh": malloc'd,
