@@ -65,7 +65,7 @@ if [ "$1" = app ]; then
     rm -rf "$app" && mkdir -p "$c/MacOS" "$c/Frameworks" "$c/Resources/mods"
     sed "s/VERSION/$version/g" app/Info.plist > "$c/Info.plist"
     clang -arch arm64 -O2 -Wall -mmacosx-version-min=13.0 -o "$c/MacOS/launcher" app/launcher.c
-    cp app/launcher.sh "$c/Resources/"
+    cp app/launcher.sh tools/windows_data.sh tools/windows_data.py "$c/Resources/"
     # code in Frameworks (signed with the app), the mods' other files in Resources/mods
     cp build/libdtmodloader.dylib "$c/Frameworks/"
     for m in build/mods/*/; do
