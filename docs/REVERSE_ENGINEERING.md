@@ -393,3 +393,42 @@ one heading in flight, since the chase camera's orbit is reckoned from the machi
 the camera round with it. The render script turns the model's `airframe` part toward the body-relative velocity
 instead (`Part:turn` about the part's own up, left of forward positive) and spins the props. The skids are a track
 pair; a rig file with a belt of two empty shoe nodes keeps the game from drawing its own tracks.
+
+## The breaker
+
+Build 35805539. `examples/superhammer` makes the excavator's breaker turn any rock into gravel at a touch.
+
+- An attachment class's parsed toml (`0x100209fb4` reads `[bucket]`, `[hammer]`, the claw's values) is shared by
+  every machine of the class: the tool is `0x10021ac30(machine)` (`machine + 0x1040`, then its vtable `0xc8`), its
+  class at `tool + 0x1040`; `class + 0xb18` is `hammer = true`, `class + 0x138c` the chisel's point along the tool's
+  z. The tool's frame: `tool + 0x10a0` three float[4] axes (z along the chisel), `+0x10e0` its origin (doubles).
+- `[hammer]` at `class + 0x11e0`: blow_hz `+0`, stroke `+4`, shake `+8`, reach `+0xc`, bite_s `+0x10`, bite_radius
+  `+0x14`, split_s `+0x18`, split_min_s `+0x1c`, throw_share `+0x20`, piece_volume `+0x24`, soft_bite_s `+0x28`,
+  soft_bite_radius `+0x2c`, face_push `+0x30`, bite_height `+0x34`, split_pieces_min/max `+0x38`/`+0x3c` (int),
+  split_piece_min `+0x40`, split_piece_share `+0x44`, return_share `+0x48`, spring_travel `+0x4c` .. chip_speed
+  `+0x94` (the parser's stores at `0x10020bc4c`).
+- The hammer's tick `0x1008f9290(site)`, for each excavator whose class has `hammer`: the point = the chisel's point
+  + its axis x reach; `0x1008f9dac(site, x8 out, double p[4], class + 0x11e0)` looks for a rock there: rocks whose
+  surface is within reach of p, `out = {rock to split, rock to crumble, float distances}`, a rock of at least twice
+  split_piece_min^3 m3 (its volume, a double at `rock + 0x20`) to split, a smaller one to crumble. Running
+  (`machine + 0x187a`; armed `+0x1879`, toggled by the input record's `+0x2c`, the grip), the time on that rock
+  (`machine + 0x1898`) grows; at max(split_min_s, split_s x volume) the tick breaks it: `0x1008fb79c(site, frame,
+  options, 0.01)`, the blast's fragmenting (rock.toml `[blast]` at `site + 0x5960`) with the hammer's piece_volume
+  as the piece size and the piece count from split_pieces (0 for a rock to crumble). Pieces smaller than `[blast]`
+  min_volume become gravel grains, so a piece_volume of 0.003 m3 turns a whole rock into gravel at once (a 9.4 m3
+  boulder: one blow, ~2900 grains).
+- The debug dump's (F8) `hammer running .. armed .. toggles .. on .. touch .. blows ..` line reads those fields.
+- Ground: with no rock at the point, the tick classes the material there (`0x1008f8e54`, then the masks of
+  `0x10049c99c`/`0x10049d11c`; hard ground such as rock, or soft, kind 3, `0x1008fa0b8`). On hard ground it bites
+  after bite_s (soft: soft_bite_s) seconds: `0x1008facec` gathers the ground's columns within bite_radius,
+  `0x1008faf58` measures the ground standing above them, and over bite_height (4 m: a wall) the bite is refused
+  (`machine + 0x18a0` counts refusals); otherwise `0x1008fb79c` breaks the ground within bite_radius.
+- `0x1008fb79c(site, double p[4], options, float radius)`: options +0 throw_share, +4 u8 (1: an effect at p),
+  +8 piece_volume (0: rock.toml's), +0x24 u8 bite the ground, +0x25 u8 its wall check, +0x28 int pieces (0:
+  crumble), +0x34 u8 break rocks at p (it walks every rock), +0x35 u8; the hammer's buffer is 0x420 bytes.
+- Rocks: the site's list at `site + 0x10d60` (begin, end; 0x480 each: u32 body id, +0x20 volume). A rock's place is
+  its body's: `0x100343024(site + 0x4820, id)` returns, through x8, its axes (float[4][4]) and place (doubles at
+  +0x40). Rocks lying still are not in the physics broadphase (`0x100345240`, which `0x1008f1114` and so the
+  hammer's search ask): only a rock pushed or let go is found there.
+- A test site with a fitted breaker: a recipe `machine` row, then `{ tool = "spawn", machine = "excavator", ...,
+  attachment = "breaker" }` (tests/headless/superhammer.sh).

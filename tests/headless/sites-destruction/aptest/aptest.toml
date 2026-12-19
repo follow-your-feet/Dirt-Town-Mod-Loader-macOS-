@@ -1,0 +1,41 @@
+name = "aptest"
+# Destruction mode's test site (TK_SITES=tests/headless/sites-destruction, tests/headless/destruction.sh): dirt over
+# rock, an excavator with the breaker in a pit, facing its rock wall, a dozer and a roller with rocks ahead of them.
+
+recipe = [
+  { tool = "site_set", kind = "layers", materials = ["dirt", "rock"], thicknesses = [0.3, 40], densities = [0.6, 1], moistures = [0, 0] },
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "spawn_delete", machine = "large_loader" },
+  { tool = "profile", kind = "cliff", width = 10, height = 8, margin = 4, side = "right", face_deg = 85, offset = 0, floor_relief = 0, floor_scale = 22, round = 0, keep_vegetation = true, relief = 0, relief_scale = 4, seed = 1, points = [[25, 49, 0], [50, 49, 0]] },
+  { tool = "machine", name = "excavator", x = 40, z = 55.6, yaw_deg = 180 },
+  { tool = "spawn", machine = "excavator", x = 40, z = 55.6, yaw_deg = 180, attachment = "breaker" },
+  { tool = "machine", name = "dozer", x = 70, z = 30, yaw_deg = 0 },
+  { tool = "spawn", machine = "dozer", x = 70, z = 30, yaw_deg = 0 },
+  { tool = "machine", name = "compactor", x = 85, z = 30, yaw_deg = 0 },
+  { tool = "spawn", machine = "compactor", x = 85, z = 30, yaw_deg = 0 },
+  { tool = "rock", x = 70, z = 37, half = [0.4, 0.4, 0.4], y = 30.3, rot = [0, 0, 0, 1], variant = 1, moss = 0 },
+  { tool = "rock", x = 71.2, z = 40, half = [0.7, 0.6, 0.7], y = 30.5, rot = [0, 0, 0, 1], variant = 2, moss = 0 },
+  { tool = "rock", x = 85, z = 37, half = [0.4, 0.4, 0.4], y = 30.3, rot = [0, 0, 0, 1], variant = 1, moss = 0 },
+  { tool = "rock", x = 84.5, z = 41, half = [0.3, 0.3, 0.3], y = 30.25, rot = [0, 0, 0, 1], variant = 3, moss = 0 },
+  { tool = "rock", x = 60, z = 9, half = [1.0, 0.9, 1.0], y = 30.9, rot = [0, 0, 0, 1], variant = 2, moss = 0 },
+  { tool = "rock", x = 63.6, z = 6, half = [0.3, 0.3, 0.3], y = 30.3, rot = [0, 0, 0, 1], variant = 1, moss = 0 },
+  { tool = "rock", x = 54.3, z = 11, half = [0.6, 0.5, 0.6], y = 30.5, rot = [0, 0, 0, 1], variant = 3, moss = 0 },
+  { tool = "rock", x = 40.5, z = 51.5, half = [0.4, 0.4, 0.4], y = 0.4, rot = [0, 0, 0, 1], variant = 1, moss = 0 },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [
+  { material = "dirt", thickness = 0.3, density = 0.6 },
+  { material = "rock", thickness = 40, density = 1 },
+]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [60.0, 25.0]
+yaw = 0

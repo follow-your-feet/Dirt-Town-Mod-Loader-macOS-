@@ -13,7 +13,7 @@
 //   view I D DEG   the player's walker put D m from machine I, on bearing DEG from it, facing it
 //   machines       each machine's place
 //   cam X Y Z TX TY TZ   the game's view from X Y Z toward TX TY TZ, until "cam off"
-//   puppet I TICKS NAME=V ...   machine I's input record for TICKS ticks: throttle steer lift tilt brake slew reach
+//   puppet I TICKS NAME=V ...   machine I's input record for TICKS ticks: throttle steer lift tilt brake slew reach grip (a breaker's start and stop)
 //   trace I N [B]  every N ticks machine I's place, joints and tool (B: its bucket's machine), 0 stops
 //   seat I         the local player made machine I's driver (the site's controlled index), for its chase camera
 //   viewlog        the game's view: position, yaw, pitch
@@ -306,7 +306,7 @@ static void hook_class(uintptr_t m) {
 }
 static void puppet(const char *arg) {
     static const struct { const char *name; int off; } F[] = {{"throttle", 0}, {"steer", 4}, {"lift", 8}, {"tilt", 0xc},
-        {"brake", 0x10}, {"handbrake", 0x14}, {"slew", 0x18}, {"reach", 0x1c}, {"left", 0x30}, {"right", 0x34}};
+        {"brake", 0x10}, {"handbrake", 0x14}, {"slew", 0x18}, {"reach", 0x1c}, {"grip", 0x2c}, {"left", 0x30}, {"right", 0x34}};
     int used = 0;
     if (sscanf(arg, "%d %d%n", &g_pup, &g_pup_t, &used) != 2 || !machine(g_pup)) { g_pup = -1; return; }
     memset(g_pup_set, 0, sizeof g_pup_set);

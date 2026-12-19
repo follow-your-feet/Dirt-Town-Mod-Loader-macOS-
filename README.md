@@ -37,7 +37,7 @@ they cannot do yet.
   game's grade sticks: walk and look as ever, a stick shows where you aim, a **left click** sets it, joined to the
   selected stick (on a stick: selects it or joins it), **F** on a stick shows its settings in the window (on a job's
   stick: its job), **F held** on a stick or a stretch removes it, **Tab** goes to the next network, **1** or any
-  other tool puts it away. Its window shows beside that; **Alt** gives it the mouse pointer and takes it back.
+  other tool puts it away. Its window (the Mac Mod Loader window's **Autopilot >**) shows beside that; **Alt** gives it the mouse pointer and takes it back.
   **Road networks**, each in its own colour: for a stick, each stretch to its neighbours is driven forward only,
   backing up only, either, or not at all, each way (arrows in the world). **Jobs**: "+ Haul material" adds one,
   with a load stick and an unload stick (striped in the job's colour), each driven up to forward or backing up, its
@@ -55,6 +55,12 @@ they cannot do yet.
   lanes) or a plane to one colour of grade sticks, a set depth per pass, pushing spoil to low spots or a pile. Each
   job lists only machines that fit it. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the
   mod's folder. Load and grade jobs are new and barely tested: a wheel loader does not dig yet.
+- **Example mod, superhammer: Destruction Mode** ([examples/superhammer](examples/superhammer)): the excavator's
+  hydraulic breaker turns any rock it touches, whatever its size, into gravel at the first blow, the side of its
+  chisel included, and bites a rock face (a wall too) at the first blow; dozers (the Bulldozer D11 and Dozer XL mods too), rollers
+  and excavators turn the rocks they touch or drive over into gravel, a little past a dozer's blade. Switched on and off with **Destruction Mode** in the Mac Mod Loader window (**0**, the window's first
+  level; its **Autopilot >** opens the autopilot); off, the machines are the game's own again. The breaker still has
+  to run.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with
   a controller. Connect two controllers, pick a site and click **2 PLAYERS** on its card (German: 2 SPIELER, next to
   the host buttons; there when two controllers were connected at the game's start): the game's window takes the left

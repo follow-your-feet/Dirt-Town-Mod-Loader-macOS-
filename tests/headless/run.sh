@@ -37,7 +37,7 @@ rm -f "$dt/$acct"/saves/*.save   # each run from the site as authored
 [ -e "$dt/$acct/mods" ] || mkdir -p "$dt/$acct/mods"
 cp tests/headless/settings.machine.toml "$dt/$acct/settings.machine.toml"
 mkdir -p "$dt/$acct/sites"
-cp -R tests/headless/sites/ "$dt/$acct/sites/" 2>/dev/null || true
+cp -R "${TK_SITES:-tests/headless/sites}/" "$dt/$acct/sites/" 2>/dev/null || true
 cd "$game"
 rm -f "$root/macloader.log"
 SteamAppId=5275590 SteamGameId=5275590 ML_ROOT="$root" TK_ACCOUNT=$acct TK_FOCUS=${TK_FOCUS-1} \

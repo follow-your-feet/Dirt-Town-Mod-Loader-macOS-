@@ -2981,6 +2981,7 @@ static void load_settings(void) {
 // the player walks and looks as ever, a stick goes where they aim, a left click sets it. The window shows beside
 // that; Alt held gives it the mouse pointer.
 #include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 
@@ -2990,7 +2991,7 @@ extern "C" int CGCursorIsVisible(void);   // CoreGraphics, deprecated but there:
 #define KEY_F 3         // macOS key codes
 #define KEY_TAB 48
 
-static int g_on, g_show = 1, g_view;   // g_on: in hand; g_view: 0 the lists, 1 network g_net, 2 job g_job
+static int g_on, g_show = 1, g_view, g_hub = 1;   // g_on: in hand; g_view: 0 the lists, 1 network g_net, 2 job g_job; g_hub: the window shows the Mac Mod Loader level
 static int g_typing, g_ignore_1, g_free;   // g_free: Alt gave the window the mouse pointer   // g_ignore_1: frames the "1" ml_tool_away pressed is no tool taken up
 static volatile int g_click, g_tab, g_f_down;   // from the event monitor; it and the frame run on the main thread
 static double g_f_since;
@@ -3846,6 +3847,29 @@ static void grade_view(Job &j) {
                                  "Haufen daneben; die f\xc3\xbc" "llen, was zu tief bleibt."));
 }
 
+// The window's first level, the Mac Mod Loader's: the autopilot one level down, and the other code mods' switches.
+// Destruction mode (examples/superhammer) is a mod of its own: its switch is its exported superhammer_on, shown while
+// that mod is loaded and not switched off.
+static int *superhammer(void) {
+    static int *on, *live;
+    if (!on) {
+        char p[1200];
+        snprintf(p, sizeof p, "%s/../superhammer/superhammer.dylib", g_dir);
+        if (void *h = dlopen(p, RTLD_NOLOAD | RTLD_LAZY))
+            on = (int *)dlsym(h, "superhammer_on"), live = (int *)dlsym(h, "superhammer_live");
+    }
+    return on && live && *live ? on : 0;
+}
+static void hub(void) {
+    if (ImGui::Selectable("Autopilot  >", false, 0, ImVec2(300, 0))) g_hub = 0;
+    if (int *on = superhammer()) {
+        bool b = *on;
+        if (ImGui::Checkbox("Destruction Mode", &b)) *on = b;
+        ImGui::TextDisabled("%s", tr("Breakers, dozers and rollers turn any rock they touch into gravel.",
+                                     "Hydraulikhammer, Planierraupen und Walzen machen jeden ber\xc3\xbc" "hrten Stein zu Schotter."));
+    }
+}
+
 static void window(void) {
     ImGui::SetNextWindowPos(ImVec2(16, 70), ImGuiCond_FirstUseEver);
     // the game's style has see-through frames: check boxes, radio buttons, sliders and lists need their own
@@ -3856,8 +3880,11 @@ static void window(void) {
     ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.85f, 0.85f, 0.85f, 1));
     ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(1, 1, 1, 1));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.12f, 0.12f, 0.12f, 0.97f));
-    ImGui::Begin("Autopilot", 0, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
-    if (!g_site_name[0]) ImGui::TextDisabled("%s", tr("Waiting for the game to name the site...", "Warte auf den Namen der Baustelle..."));
+    ImGui::Begin(g_hub ? "Mac Mod Loader###autopilot" : "Autopilot###autopilot", 0,
+                 ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize);
+    if (!g_hub && g_view == 0 && ImGui::Button("< Mac Mod Loader")) g_hub = 1;
+    if (g_hub) hub();
+    else if (!g_site_name[0]) ImGui::TextDisabled("%s", tr("Waiting for the game to name the site...", "Warte auf den Namen der Baustelle..."));
     else if (g_view == 1 && g_net < nnet) net_view();
     else if (g_view == 2 && g_job >= 0 && g_job < nj) job_view();
     else g_view = 0, lists();
@@ -3919,7 +3946,7 @@ static void frame(void) {
         if (ImGui::IsKeyPressed(ImGuiKey_0, false)) {
             if (g_on) put_away();
             else {
-                g_on = 1;
+                g_on = 1, g_hub = 1;
                 if (g_foot) ml_tool_away(), g_ignore_1 = 30;
             }
         }
