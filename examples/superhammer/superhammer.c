@@ -51,6 +51,13 @@ static const uint8_t SEARCH_CODE[16] = {0xeb, 0x2b, 0xb8, 0x6d, 0xe9, 0x23, 0x01
                                         0xfc, 0x6f, 0x02, 0xa9, 0xfa, 0x67, 0x03, 0xa9};
 static const uint8_t BLAST_CODE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
                                        0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d};
+#define KIND 0x1008f8e54     // the hammer's: the ground's material at a point
+#define HARD_MASK 0x10049d11c   // the materials the hammer bites as hard, a bit each
+#define ROCK_MASK 0x10049c99c   // and those it bites as rock
+#define MATERIALS 0x2fd8        // site + : the materials' vector
+static const uint8_t KIND_CODE[16] = {0xe9, 0x23, 0xba, 0x6d, 0xfa, 0x67, 0x01, 0xa9, 0xf8, 0x5f, 0x02, 0xa9, 0xf6, 0x57, 0x03, 0xa9};
+static const uint8_t HARD_CODE[16] = {0x09, 0x20, 0x40, 0xa9, 0x08, 0x01, 0x09, 0xeb, 0xe0, 0x01, 0x00, 0x54, 0x08, 0xfd, 0x43, 0x93};
+static const uint8_t ROCK_CODE[16] = {0x0a, 0x20, 0x40, 0xa9, 0x08, 0x01, 0x0a, 0xeb, 0xe0, 0x01, 0x00, 0x54, 0x08, 0xfd, 0x43, 0x93};
 static const uint8_t BODY_CODE[16] = {0xff, 0x83, 0x00, 0xd1, 0xfd, 0x7b, 0x01, 0xa9,
                                       0xfd, 0x43, 0x00, 0x91, 0xa1, 0xc3, 0x1f, 0xb8};
 static const uint8_t EDGE_CODE[16] = {0x00, 0xf0, 0xc6, 0x3d, 0x01, 0xf4, 0xc6, 0x3d,
@@ -158,24 +165,16 @@ static Found my_search(uintptr_t site, const double *p, const float *hammer) {
 // ground under them, each with the distance from it that counts as a touch (reaching a little past the machine).
 typedef struct { float right, ahead, up, reach; } Touch;
 #define N(t) (sizeof t / sizeof *t)
-static const Touch BODY_DOZER[] = {{-0.9f, -1.6f, 0.5f, 0.8f}, {0.9f, -1.6f, 0.5f, 0.8f}, {-0.9f, -0.5f, 0.5f, 0.8f},
-                                   {0.9f, -0.5f, 0.5f, 0.8f},  {-0.9f, 0.6f, 0.5f, 0.8f},  {0.9f, 0.6f, 0.5f, 0.8f},
-                                   {-0.9f, 1.7f, 0.5f, 0.8f},  {0.9f, 1.7f, 0.5f, 0.8f}};
-// The game's dozer's blade, from its lowest point: across it, ahead, up its face (dozer.toml: 4.08 m wide, 1.26 m high),
-// to about 0.75 m past its ends and 1 m ahead of it.
-static const Touch BLADE[] = {{-2.0f, 0.3f, 0.35f, 0.8f}, {-1.0f, 0.3f, 0.35f, 0.8f}, {0, 0.3f, 0.35f, 0.8f},
-                              {1.0f, 0.3f, 0.35f, 0.8f},  {2.0f, 0.3f, 0.35f, 0.8f},  {-2.0f, 0.3f, 0.95f, 0.8f},
-                              {-1.0f, 0.3f, 0.95f, 0.8f}, {0, 0.3f, 0.95f, 0.8f},     {1.0f, 0.3f, 0.95f, 0.8f},
-                              {2.0f, 0.3f, 0.95f, 0.8f}};
-// The big mod dozers (Bulldozer D11, Dozer XL: format 2, so none of the game's dozers): their chassis' pose, tracks
-// 2.7 m wide and 5.4 m long, the blade 6.12 m wide 4.26 m ahead of the chassis' origin (dozer_d11.toml, dozer_xl.toml).
-static const Touch BODY_BIG[] = {{-1.0f, -2.2f, 0.5f, 0.9f}, {1.0f, -2.2f, 0.5f, 0.9f}, {-1.0f, -0.7f, 0.5f, 0.9f},
-                                 {1.0f, -0.7f, 0.5f, 0.9f},  {-1.0f, 0.8f, 0.5f, 0.9f},  {1.0f, 0.8f, 0.5f, 0.9f},
-                                 {-1.0f, 2.3f, 0.5f, 0.9f},  {1.0f, 2.3f, 0.5f, 0.9f},
-                                 {-3.0f, 4.9f, 0.4f, 0.9f},  {-1.5f, 4.9f, 0.4f, 0.9f},  {0, 4.9f, 0.4f, 0.9f},
-                                 {1.5f, 4.9f, 0.4f, 0.9f},   {3.0f, 4.9f, 0.4f, 0.9f},   {-3.0f, 4.9f, 1.1f, 0.9f},
-                                 {-1.5f, 4.9f, 1.1f, 0.9f},  {0, 4.9f, 1.1f, 0.9f},      {1.5f, 4.9f, 1.1f, 0.9f},
-                                 {3.0f, 4.9f, 1.1f, 0.9f}};
+// Dozers: their whole body and blade, as boxes in the machine's own frame (ahead along its facing, tilted with it, up
+// from its pose) filled with points 0.8 m apart, each a touch within 0.5 m: wherever a dozer meets a rock or rock
+// ground, whatever its blade's angle. From, to ahead; half its width; from, to up.
+typedef struct { float a0, a1, half, u0, u1; } Box;
+// The game's dozer (dozer.toml): tracks 1.08 m out, 0.84 m wide, 3.6 m long, its pose 0.98 m over their bottom, its
+// cab 2.2 m up; the blade, from its lowest point, 4.08 m wide, 1.26 m high, angled up to 24 degrees.
+static const Box DOZER_BODY = {-2.2f, 2.0f, 1.5f, -0.6f, 1.6f}, DOZER_BLADE = {-1.0f, 0.8f, 2.4f, 0.15f, 1.4f};
+// The big mod dozers (Bulldozer D11, Dozer XL: format 2, so none of the game's dozers; dozer_d11.toml, dozer_xl.toml):
+// tracks 2.7 m wide and 5.4 m long, the pose 1.47 m over them; the blade 6.12 m wide, 1.8 m high, 4.26 m ahead.
+static const Box BIG_BODY = {-3.0f, 3.0f, 1.6f, -1.05f, 2.0f}, BIG_BLADE = {3.4f, 6.0f, 3.5f, -1.3f, 1.0f};
 // A roller's pose is its rear frame's: its drum is ahead, its front at about 4.5 m.
 static const Touch BODY_ROLLER[] = {{-0.6f, -1.4f, 0.5f, 0.6f}, {0.6f, -1.4f, 0.5f, 0.6f}, {-0.6f, -0.4f, 0.5f, 0.6f}, {0.6f, -0.4f, 0.5f, 0.6f},
                                     {-0.6f, 0.6f, 0.5f, 0.6f}, {0.6f, 0.6f, 0.5f, 0.6f}, {-0.6f, 1.6f, 0.5f, 0.6f}, {0.6f, 1.6f, 0.5f, 0.6f},
@@ -204,22 +203,72 @@ static const char *name_of(uintptr_t m) {   // a std::string at +8, libc++'s alt
     return name ? name : "";
 }
 
-// This step's points where dozers and rollers touch, world, each with its reach.
+// This step's points where machines touch, world, each with its reach; and the dozers' points that bite rock ground.
 typedef struct { double at[3]; float reach; uintptr_t m; } Point;
-static Point g_pts[256];
+#define MAXPTS 2048
+static Point g_pts[MAXPTS];
 static int g_npts;
+typedef struct { double at[3]; } Face;
+static Face g_faces[MAXPTS];
+static int g_nfaces;
+static double g_centers[32][3];   // the machines touching, for a first look at each rock
+static int g_ncenters;
 
 static void points(uintptr_t site, uintptr_t m, const float f[3], const double at[3], int on_ground, const Touch *t, size_t n) {
     float k = sqrtf(f[0] * f[0] + f[2] * f[2]);
     if (k < 1e-3f) return;
     float fx = f[0] / k, fz = f[2] / k;   // ahead; to the right is (-fz, fx)
-    for (size_t i = 0; i < n && g_npts < 256; i++) {
+    for (size_t i = 0; i < n && g_npts < MAXPTS; i++) {
         Point *q = &g_pts[g_npts++];
         q->at[0] = at[0] - fz * t[i].right + fx * t[i].ahead;
         q->at[2] = at[2] + fx * t[i].right + fz * t[i].ahead;
         q->at[1] = (on_ground ? ml_ground(site, (float)q->at[0], (float)q->at[2]) : at[1]) + t[i].up;
         q->reach = t[i].reach, q->m = m;
     }
+}
+
+static int steps(float from, float to, float most) { return (int)ceilf((to - from) / most - 1e-3f) + 1; }
+
+// Ground is bitten only over `floor` (a little over the tracks' bottom): a dozer goes through a wall, never down.
+static void box(uintptr_t m, const float f[3], const double at[3], const Box *b, int biting, double floor) {
+    float k = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]), h = sqrtf(f[0] * f[0] + f[2] * f[2]);
+    if (k < 1e-3f || h < 1e-3f) return;
+    float A[3] = {f[0] / k, f[1] / k, f[2] / k}, R[3] = {-f[2] / h, 0, f[0] / h};
+    float U[3] = {R[1] * A[2] - R[2] * A[1], R[2] * A[0] - R[0] * A[2], R[0] * A[1] - R[1] * A[0]};
+    if (U[1] < 0) U[0] = -U[0], U[1] = -U[1], U[2] = -U[2];
+    int na = steps(b->a0, b->a1, 0.8f), nr = steps(-b->half, b->half, 0.8f), nu = steps(b->u0, b->u1, 0.6f);
+    for (int i = 0; i < na; i++)
+        for (int j = 0; j < nr; j++)
+            for (int l = 0; l < nu && g_npts < MAXPTS; l++) {
+                float a = b->a0 + (b->a1 - b->a0) * i / (na - 1), r = -b->half + 2 * b->half * j / (nr - 1);
+                float u = b->u0 + (b->u1 - b->u0) * l / (nu - 1);
+                Point *q = &g_pts[g_npts++];
+                for (int c = 0; c < 3; c++) q->at[c] = at[c] + a * A[c] + r * R[c] + u * U[c];
+                q->reach = 0.5f, q->m = m;
+                if (biting && q->at[1] > floor) memcpy(g_faces[g_nfaces++].at, q->at, sizeof q->at);
+            }
+}
+
+static int (*kind_at)(uintptr_t site, const double p[4], double out[4]);
+static uint32_t (*hard_mask)(uintptr_t materials), (*rock_mask)(uintptr_t materials);
+
+static int hard(uintptr_t site, const double at[3]) {   // as the hammer's tick classes it: hard or rock
+    double p[4] = {at[0], at[1], at[2], 0}, out[4];
+    int k = kind_at(site, p, out);
+    if (k < 0 || k > 31) return 0;
+    return ((hard_mask(site + MATERIALS) | rock_mask(site + MATERIALS)) >> k) & 1;
+}
+
+// The ground within 1 m of `at` breaks to gravel: the hammer's bite of hard ground (its tick's options, its wall check
+// off).
+static void bite(uintptr_t site, const double at[3]) {
+    uint8_t o[0x420] = {0};
+    *(float *)(o + 0x08) = g_super[3].v;   // piece_volume: gravel; nothing thrown
+    o[0x24] = 1;                           // the ground
+    o[0x35] = 1;                           // hard
+    *(float *)(o + 0x38) = 1e9f;           // the smallest piece, as the hammer's split_piece_min^3: all gravel
+    double q[4] = {at[0], at[1], at[2], 0};
+    blast(site, q, o, 1.0f);
 }
 
 // A rock's body in the physics world: its axes, then its place (doubles at +0x40). Returned through x8.
@@ -265,7 +314,9 @@ static void step(uintptr_t site) {
     size_t n0;
     uintptr_t *volatile ms = ml_machines(site, &n0);
     volatile size_t n = n0;
-    g_npts = 0;
+    g_npts = 0, g_nfaces = 0, g_ncenters = 0;
+    static unsigned tick;
+    int biting = kind_at && hard_mask && rock_mask && tick++ % 3 == 0;   // ponytail: 20 a second at most
     struct sigaction sa = {0};
     sa.sa_sigaction = on_fault, sa.sa_flags = SA_SIGINFO, sigemptyset(&sa.sa_mask);
     sigaction(SIGSEGV, &sa, &g_old_segv), sigaction(SIGBUS, &sa, &g_old_bus);
@@ -292,14 +343,19 @@ static void step(uintptr_t site) {
         g_stage = 1, ml_pose(m, p);
         g_stage = 2, ml_forward(m, f);
         g_stage = 3;
+        if (g_ncenters < 32) memcpy(g_centers[g_ncenters++], p, sizeof p);
         if (dozer) {
-            points(site, m, f, p, 1, BODY_DOZER, N(BODY_DOZER));
+            double floor = p[1] - 0.98 + 0.3;
+            box(m, f, p, &DOZER_BODY, biting, floor);
             Edge e = blade_edge ? blade_edge(m) : (Edge){NAN, NAN, NAN, 0};
             double at[3] = {e.x, e.y, e.z};
             if (isfinite(e.x) && isfinite(e.y) && isfinite(e.z) && fabs(e.x - p[0]) + fabs(e.z - p[2]) < 10)
-                points(site, m, f, at, 0, BLADE, N(BLADE));
-        } else if (big)
-            points(site, m, f, p, 1, BODY_BIG, N(BODY_BIG));
+                box(m, f, at, &DOZER_BLADE, biting, floor);
+        } else if (big) {
+            double floor = p[1] - 1.47 + 0.3;
+            box(m, f, p, &BIG_BODY, biting, floor);
+            box(m, f, p, &BIG_BLADE, biting, floor);
+        }
         else if (excavator)
             points(site, m, f, p, 1, BODY_EXCAVATOR, N(BODY_EXCAVATOR));
         else
@@ -307,6 +363,19 @@ static void step(uintptr_t site) {
     }
     g_guarded = 0;
     sigaction(SIGSEGV, &g_old_segv, 0), sigaction(SIGBUS, &g_old_bus, 0);
+    int nb = 0, nc = 0;   // bites, and grounds classed (a dozer in a dirt cut: many points in ground, none hard)
+    for (int j = 0; j < g_nfaces && nb < 4 && nc < 32; j++) {
+        const double *q = g_faces[j].at;
+        if (ml_ground(site, (float)q[0], (float)q[2]) <= q[1]) continue;
+        if (nc++, !hard(site, q)) continue;
+        struct timespec t0, t1;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        bite(site, q), nb++;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (g_debug)
+            ml_log("superhammer: a dozer bites the ground at %.2f %.2f %.2f (%.0f ms)", q[0], q[1], q[2],
+                   (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+    }
     if (!g_npts) return;
     // ponytail: every rock each step while a dozer or roller is about; a grid of them if big sites stutter
     double hit[16][3];
@@ -315,6 +384,12 @@ static void step(uintptr_t site) {
     for (uintptr_t r = b; r && r < e && nh < 16; r += ROCK_SIZE) {
         Body body = body_of(site + WORLD, *(uint32_t *)r);
         float size = 0.6f * cbrtf((float)*(double *)(r + 0x20));   // about its half size
+        int near = 0;
+        for (int c = 0; c < g_ncenters && !near; c++) {
+            double dx = body.at[0] - g_centers[c][0], dz = body.at[2] - g_centers[c][2];
+            near = dx * dx + dz * dz < (8 + size) * (8 + size);
+        }
+        if (!near) continue;
         for (int j = 0; j < g_npts; j++) {
             double dx = body.at[0] - g_pts[j].at[0], dy = body.at[1] - g_pts[j].at[1], dz = body.at[2] - g_pts[j].at[2];
             float t = g_pts[j].reach + size;
@@ -350,6 +425,12 @@ ML_MOD_START(const char *dir) {
         blast = (void (*)(uintptr_t, const double *, const uint8_t *, float))(BLAST + ml_slide());
         if (!memcmp((const void *)(BODY + ml_slide()), BODY_CODE, 16)) body_of = (Body (*)(uintptr_t, uint32_t))(BODY + ml_slide());
         if (!memcmp((const void *)(BLADE_EDGE + ml_slide()), EDGE_CODE, 16)) blade_edge = (Edge (*)(uintptr_t))(BLADE_EDGE + ml_slide());
+        if (!memcmp((const void *)(KIND + ml_slide()), KIND_CODE, 16) && !memcmp((const void *)(HARD_MASK + ml_slide()), HARD_CODE, 16) &&
+            !memcmp((const void *)(ROCK_MASK + ml_slide()), ROCK_CODE, 16)) {
+            kind_at = (int (*)(uintptr_t, const double *, double *))(KIND + ml_slide());
+            hard_mask = (uint32_t (*)(uintptr_t))(HARD_MASK + ml_slide());
+            rock_mask = (uint32_t (*)(uintptr_t))(ROCK_MASK + ml_slide());
+        }
         ml_on_site_step(step);   // after the site's step, on its thread: nothing else moves machines or rocks then
     } else
         ml_log("superhammer: the rock break is not where it was: dozers and rollers stay as they are");

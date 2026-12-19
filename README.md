@@ -58,7 +58,8 @@ they cannot do yet.
 - **Example mod, superhammer: Destruction Mode** ([examples/superhammer](examples/superhammer)): the excavator's
   hydraulic breaker turns any rock it touches, whatever its size, into gravel at the first blow, the side of its
   chisel included, and bites a rock face (a wall too) at the first blow; dozers (the Bulldozer D11 and Dozer XL mods too), rollers
-  and excavators turn the rocks they touch or drive over into gravel, a little past a dozer's blade. Switched on and off with **Destruction Mode** in the Mac Mod Loader window (**0**, the window's first
+  and excavators turn the rocks they touch or drive over into gravel; a dozer anywhere on its body and blade
+  (whatever the blade's angle), and it bites a rock wall it pushes against as the breaker does. Switched on and off with **Destruction Mode** in the Mac Mod Loader window (**0**, the window's first
   level; its **Autopilot >** opens the autopilot); off, the machines are the game's own again. The breaker still has
   to run.
 - **Example mod, splitscreen** ([examples/splitscreen](examples/splitscreen)): two players on one Mac, each with

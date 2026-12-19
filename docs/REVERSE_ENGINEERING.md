@@ -430,5 +430,11 @@ Build 35805539. `examples/superhammer` makes the excavator's breaker turn any ro
   its body's: `0x100343024(site + 0x4820, id)` returns, through x8, its axes (float[4][4]) and place (doubles at
   +0x40). Rocks lying still are not in the physics broadphase (`0x100345240`, which `0x1008f1114` and so the
   hammer's search ask): only a rock pushed or let go is found there.
+- The ground's class at a point: `0x1008f8e54(site, double p[4], double out[4])` returns a material index (-1:
+  none); `0x10049d11c(site + 0x2fd8)` and `0x10049c99c(site + 0x2fd8)` (the materials' vector, 0x168 bytes each) give
+  bit masks of the materials the hammer bites as hard and as rock. A ground bite's options: +0x24 = 1, +0x35 = 1
+  (hard), +0x38 the hammer's split_piece_min^3 (pieces under it become gravel: 1e9 turns all the ground bitten into
+  gravel; 0.003 leaves a rock for each ground cell, 0.016 m3, and a bite of a tall wall then takes seconds), +0x40 a
+  push (float[4]); the radius is bite_radius.
 - A test site with a fitted breaker: a recipe `machine` row, then `{ tool = "spawn", machine = "excavator", ...,
   attachment = "breaker" }` (tests/headless/superhammer.sh).
