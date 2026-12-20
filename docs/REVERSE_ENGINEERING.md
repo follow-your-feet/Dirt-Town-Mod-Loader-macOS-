@@ -40,6 +40,26 @@ steering `0x1820`, settings `0x1198` (steer_max_deg now at `+0x814`), excavator 
 vtable layout, the camera view `0xed80` below the site (found live), the column functions' map internals.
 Ground (`0x1008e85c8`) and the blade edge (`0x1002027e0`) have new first bytes; the other checked prologues match.
 
+## The 20 December update (CF5E3BC2)
+
+UUID `CF5E3BC2-DA54-39D5-801C-3FD6C06C0FCB` (Steam build 27535554), `ML_GAME_VALUE`'s fourth value. `re/port.py`
+found little this time; `re/fmatch.py` matches the functions themselves (by their unique strings and bodies, then
+along the call graph: 13447 of 17533) and votes the old immediates to new ones over the matched pairs.
+
+- **The game's own vector**: many lists are now {begin, count, capacity} instead of std::vector's {begin, end,
+  capacity}: the machines, the machine lists of a kind, carried tools, grains, rocks, materials, trees, toppled trees,
+  grade sticks, menu entries. `ml_vec_n` / `ml_vec_set` (macloader.h) read and write either.
+- The site: below ~0x5800 -0x60 (materials `0x2f78`, physics `0x47c0`, grains `0x4d10`), the map fields -0x58 (map
+  `0x3708`, cell `0x37a4`, pages `0x3970`), the middle +0x2e0 (wood `0xfe88`: trees `0xffc0`, crowns `0x100d0`,
+  toppled `0x10170`; rocks `0x11040`; haulers `0x11230`, excavators `0x11248`, loaders `0x11100`, dozers `0x11218`,
+  carried `0x11110`; machines `0x14760`, controlled `0x14b24`, input records `0x14928`), peer `0x162fc`, resting
+  `0x23c70`; grade sticks `0x1508`, colours `0x128c`. Unchanged: the aim `0x9c0`, the view `0xed80` below the site.
+- Machines +0x20 (carrier `0x1050`, payload `0x140c`, steering `0x1840`, settings `0x11b8`, excavator joints
+  `0x1864`, lip `0x1b80`, tool class `0x1060`); mode `0xcd4`, grade hold `0x5e4` and the breaker class unchanged;
+  the drone rig's records `0x1d80`.
+- New first bytes: ground, the blade edge, the wake, the material masks, the toppled tree's drop, the menu push.
+  The blast's options are laid out as before (the hammer's tick fills the same offsets).
+
 ## A new build of the game
 
 `re/port.py` finds old addresses in the new build's disassembly by matching the code around them. From 0.2.0 to the
@@ -438,3 +458,21 @@ Build 35805539. `examples/superhammer` makes the excavator's breaker turn any ro
   push (float[4]); the radius is bite_radius.
 - A test site with a fitted breaker: a recipe `machine` row, then `{ tool = "spawn", machine = "excavator", ...,
   attachment = "breaker" }` (tests/headless/superhammer.sh).
+
+## Felled wood
+
+Build 35805539 (offsets here; CF5E3BC2 in its section). The autopilot's "Remove felled trees" button (the Mac Mod Loader window).
+
+- The trees: `site + 0xfce0` {begin, end}, 0x2e0 each: `+0xe0` u8 standing, `+0xe1` u8 a log (limbed), `+0x2c4` its
+  physics body (-1: none). The debug dump's "trees N standing S felled F logs L" counts +0xe0, the rest, +0xe1.
+- The game drops wood that left the map in `0x100c9a698(site)`: a tree not standing with a body through
+  `0x100c69cb4(site, i)` (its body, its root wad, the vector's erase: walk from the last), a toppled tree (`site +
+  0xfe90`, 0x1c0 each, `+0x88` body, `+0x194` u8 down) through `0x100c9a3f8(site, i)`; `site + 0x16004` low bits set
+  leave it to another peer.
+- Crowns (the limbs a felled tree sheds, the dump's "crowns") are an unordered_map at `site + 0xfdf0` (first node
+  `+0xfe00`, size `+0xfe08`; key u32 at node + 0x20, boughs 0x140 each at node + 0x40) that nothing but the site's
+  reset erases: they stay when their tree is dropped. The button empties the map (buckets zeroed, first and size 0)
+  and leaves its nodes allocated, in case the drawing still points at one: the twigs go from the picture and the
+  dump. The leak (a few KB a crown) lasts until the site reloads.
+- A test site's `[[fell]]` (top level): `tick`, `tree = [x, z]`, and `throw = true` or `butt = [x, z]` (with `butt_y`,
+  `keep_m` laying a log).

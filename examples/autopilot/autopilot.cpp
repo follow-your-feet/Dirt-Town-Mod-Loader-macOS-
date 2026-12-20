@@ -39,22 +39,22 @@
 #define IN_HANDBRAKE 0x14
 #define IN_TRACK_L 0x30      // crawlers: each track -1..1
 #define IN_TRACK_R 0x34
-#define HAULER_PAYLOAD ML_GAME_VALUE(0x13ac, 0x13ac, 0x13ec)   // hauler: float, kg in the bed (the game's "hauler tip .. payload_kg" debug line)
-#define STEER_STATE ML_GAME_VALUE(0x1780, 0x17e0, 0x1820)   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
-#define STEER_CFG ML_GAME_VALUE(0x1158, 0x1158, 0x1198)   // hauler: -> its settings, steer_max_deg at STEER_MAX
-#define STEER_MAX ML_GAME_VALUE(0x804, 0x804, 0x814)
-#define MODE ML_GAME_VALUE(0xca4, 0xca4, 0xcd4)   // machine: its engine (0 off, 1 cranking, 2 running), saved with the site; a hauler takes its
+#define HAULER_PAYLOAD ML_GAME_VALUE(0x13ac, 0x13ac, 0x13ec, 0x140c)   // hauler: float, kg in the bed (the game's "hauler tip .. payload_kg" debug line)
+#define STEER_STATE ML_GAME_VALUE(0x1780, 0x17e0, 0x1820, 0x1840)   // hauler: -> its steering, the angle now at +0x28 (rad) (0x100234fa8)
+#define STEER_CFG ML_GAME_VALUE(0x1158, 0x1158, 0x1198, 0x11b8)   // hauler: -> its settings, steer_max_deg at STEER_MAX
+#define STEER_MAX ML_GAME_VALUE(0x804, 0x804, 0x814, 0x814)
+#define MODE ML_GAME_VALUE(0xca4, 0xca4, 0xcd4, 0xcd4)   // machine: its engine (0 off, 1 cranking, 2 running), saved with the site; a hauler takes its
                          // steering only at 2 (0x100234fe8)
-#define SITE_HAULERS ML_GAME_VALUE(0x10ca8, 0x10ef0, 0x10f50)    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
-#define SITE_EXCAVATORS ML_GAME_VALUE(0x10cc0, 0x10f08, 0x10f68) // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
-#define SITE_LOADERS ML_GAME_VALUE(0x10b78, 0x10dc0, 0x10e20)    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
-#define SITE_DOZERS ML_GAME_VALUE(0x10c90, 0x10ed8, 0x10f38)     // site: its dozers (0x100889bb0, the debug dump)
-#define GRADE_HOLD ML_GAME_VALUE(0x5b4, 0x5b4, 0x5e4)   // machine: u8, the game's own grade hold on (the dump's "grade_hold holding")
-#define EXC_JOINTS ML_GAME_VALUE(0x1284, 0x1804, 0x1844)       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
-#define EXC_HOUSE_FWD ML_GAME_VALUE(0x11e0, 0x1760, 0x17a0)    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
-#define EXC_PIN ML_GAME_VALUE(0x1260, 0x17e0, 0x1820)          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
-#define EXC_HOUSE_UP ML_GAME_VALUE(0x11d0, 0x1750, 0x1790)   // excavator: float x, y, z, its house's up, world (the same): how far it leans
-#define EXC_LIP ML_GAME_VALUE(0x1960, 0x1b20, 0x1b60)        // excavator: double x, y, z, the bucket's cutting edge, world (the same: the bucket's
+#define SITE_HAULERS ML_GAME_VALUE(0x10ca8, 0x10ef0, 0x10f50, 0x11230)    // site: the site's haulers, a pointer to {machine **begin, **end} (0x1008895ac)
+#define SITE_EXCAVATORS ML_GAME_VALUE(0x10cc0, 0x10f08, 0x10f68, 0x11248) // site: its excavators, the same way (0x100889620; the debug dump's "joints slew ..")
+#define SITE_LOADERS ML_GAME_VALUE(0x10b78, 0x10dc0, 0x10e20, 0x11100)    // site: its wheel loaders (0x100889368; "joints lift %.3f tilt %.3f")
+#define SITE_DOZERS ML_GAME_VALUE(0x10c90, 0x10ed8, 0x10f38, 0x11218)     // site: its dozers (0x100889bb0, the debug dump)
+#define GRADE_HOLD ML_GAME_VALUE(0x5b4, 0x5b4, 0x5e4, 0x5e4)   // machine: u8, the game's own grade hold on (the dump's "grade_hold holding")
+#define EXC_JOINTS ML_GAME_VALUE(0x1284, 0x1804, 0x1844, 0x1864)       // excavator: float rad, slew, boom, stick, bucket, thumb (the same dump)
+#define EXC_HOUSE_FWD ML_GAME_VALUE(0x11e0, 0x1760, 0x17a0, 0x17c0)    // excavator: float x, y, z, its house's forward, world (0x1001ea908 each step)
+#define EXC_PIN ML_GAME_VALUE(0x1260, 0x17e0, 0x1820, 0x1840)          // excavator: double x, y, z, the stick's end (the bucket's pin), world (the same)
+#define EXC_HOUSE_UP ML_GAME_VALUE(0x11d0, 0x1750, 0x1790, 0x17b0)   // excavator: float x, y, z, its house's up, world (the same): how far it leans
+#define EXC_LIP ML_GAME_VALUE(0x1960, 0x1b20, 0x1b60, 0x1b80)        // excavator: double x, y, z, the bucket's cutting edge, world (the same: the bucket's
                                 // point at +0x1980 and its axis times [bucket] lip_z, spec +0x12fc)
 #define IN_TILT 0x0c            // an excavator's step (0x1001f43fc) takes reach, slew, lift and tilt from the record;
 #define IN_SLEW 0x18            // by the game's key names excavator.stick, .slew, .lift (boom) and .curl (bucket).
@@ -208,7 +208,7 @@ static uintptr_t g_site;
 
 // What the frame shows, taken in the site's step: the frame never touches the game's objects, which may be gone by
 // then (leaving a site frees its machines before the next frame).
-#define AIM ML_GAME_VALUE(0x9a0, 0x9a0, 0x9c0)   // site: double x, y, z, the ground point the player aims at (docs, "The aim")
+#define AIM ML_GAME_VALUE(0x9a0, 0x9a0, 0x9c0, 0x9c0)   // site: double x, y, z, the ground point the player aims at (docs, "The aim")
 #define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
 struct Mach { uintptr_t m; char kind[16]; int type; };   // m only compared, never read, in the frame; type: M_HAULER ...
 static Mach g_mach[256];
@@ -223,9 +223,10 @@ static const char *kind_of(uintptr_t m) {
 
 // Whether a machine is in one of the site's lists of a kind (SITE_HAULERS, ...), as the game's own debug dump checks.
 static int in_list(uintptr_t m, int off) {
-    uintptr_t *v = g_site ? *(uintptr_t **)(g_site + off) : 0;
-    for (uintptr_t *p = v ? (uintptr_t *)v[0] : 0; p && p < (uintptr_t *)v[1]; p++)
-        if (*p == m) return 1;
+    uintptr_t v = g_site ? *(uintptr_t *)(g_site + off) : 0;
+    size_t n = v ? ml_vec_n(v, sizeof(uintptr_t)) : 0;
+    for (size_t i = 0; i < n; i++)
+        if ((*(uintptr_t **)v)[i] == m) return 1;
     return 0;
 }
 enum { M_OTHER, M_HAULER, M_EXCAVATOR, M_LOADER, M_DOZER };
@@ -236,8 +237,8 @@ static int mtype(uintptr_t m) {
 
 // The game's grade sticks (belt slot 5), read in the site's step for the frame and the dozers: 8 colours, each a road
 // or a plane (pad), each stick with a mark, the height wanted there. docs/REVERSE_ENGINEERING.md, "Grade sticks".
-#define SITE_GRADE ML_GAME_VALUE(0x14c8, 0x14c8, 0x14e8)   // site: 8 areas, 0x20 each: u8 road (1) or pad (0), u32 next id, std::vector<GStick>
-#define SITE_GRADE_COL ML_GAME_VALUE(0x124c, 0x124c, 0x126c)   // site: float r, g, b per area
+#define SITE_GRADE ML_GAME_VALUE(0x14c8, 0x14c8, 0x14e8, 0x1508)   // site: 8 areas, 0x20 each: u8 road (1) or pad (0), u32 next id, std::vector<GStick>
+#define SITE_GRADE_COL ML_GAME_VALUE(0x124c, 0x124c, 0x126c, 0x128c)   // site: float r, g, b per area
 #define MAX_GS 256             // the game's own limit of sticks in an area
 struct GStick { float x, z, mark, foot; int32_t steps; uint32_t id; };   // 0x18 bytes, as the game keeps them
 struct GArea { int road, n; float col[3], x[MAX_GS], z[MAX_GS], y[MAX_GS]; };   // y: the mark; in the order placed
@@ -247,8 +248,8 @@ static void read_grade(uintptr_t site) {
     for (int a = 0; a < 8; a++) {
         GArea &g = g_ga[a];
         const uint8_t *b = (const uint8_t *)site + SITE_GRADE + 0x20 * a;
-        const GStick *s0 = *(GStick *const *)(b + 8), *s1 = *(GStick *const *)(b + 16);
-        size_t bytes = s0 && s1 > s0 ? (size_t)((const char *)s1 - (const char *)s0) : 0;
+        const GStick *s0 = *(GStick *const *)(b + 8);
+        size_t bytes = ml_vec_n((uintptr_t)b + 8, sizeof(GStick)) * sizeof(GStick);
         static uint32_t id[MAX_GS];
         g.n = 0, g.road = b[0] == 1;
         memcpy(g.col, (const void *)(site + SITE_GRADE_COL + 12 * a), sizeof g.col);
@@ -1520,9 +1521,9 @@ static float dig_at(const float *v, float r) {
 // in the bucket's own frame (z from its hinge to its edge, y toward its back; the box the game holds soil in,
 // excavator.toml's [bucket]: 1.65 m long, 0.96 m deep under its mouth), from the teeth's tip at tr out and th high,
 // the floor's angle teeth; heap: m out of its mouth still counted. The arm stands 0.22 m beside the slew's axis.
-#define SITE_GRAINS ML_GAME_VALUE(0x4cb8, 0x4d30, 0x4d70)
+#define SITE_GRAINS ML_GAME_VALUE(0x4cb8, 0x4d30, 0x4d70, 0x4d10)
 static int bucket_grains(uintptr_t site, float mx, float mz, float house, float tr, float th, float teeth, float heap) {
-    const uint8_t *b = *(const uint8_t **)(site + SITE_GRAINS), *e = *(const uint8_t **)(site + SITE_GRAINS + 8);
+    const uint8_t *b = *(const uint8_t **)(site + SITE_GRAINS), *e = b + ml_vec_n(site + SITE_GRAINS, 0x30) * 0x30;
     if (!b || e < b || e - b > 0x30 * 2000000) return 0;
     float ez = teeth + 1.16f, cz = cosf(ez), sz = sinf(ez), sh = sinf(house), ch = cosf(house);
     tr -= 0.23f * cosf(teeth), th -= 0.23f * sinf(teeth);   // from the teeth's tip to the edge they stand on
@@ -1739,10 +1740,10 @@ static void dig(Drive &d, uint8_t *in) {
 // tipped out over the bed, backed away turning toward the heap again (the "V" of a loading cycle).
 // large_loader.toml: its two halves hinge 0.88 m ahead of the rear's middle (the machine's position) and 1.32 m
 // behind the front's; the axles 0.88 m behind and 0.44 m ahead of those; it bends 40 deg; the arms 3.14 m.
-#define SITE_TOOLS ML_GAME_VALUE(0x10b88, 0x10dd0, 0x10e30)   // site: the machines another carries (buckets), machine **begin, **end (0x100b52584); each has
-#define CARRIER ML_GAME_VALUE(0xfe8, 0xff0, 0x1030)          // machine: -> the machine carrying it
-#define WL_LIFT ML_GAME_VALUE(0x1354, 0x1354, 0x1394)   // wheel loader: float rad, its arms (-0.717 down, 0.767 up), then its bucket's tilt (0 its
-#define WL_TILT ML_GAME_VALUE(0x1358, 0x1358, 0x1398)   // floor level, 0.785 curled back, -0.96 tipped out); lift > 0 and tilt > 0 raise and curl
+#define SITE_TOOLS ML_GAME_VALUE(0x10b88, 0x10dd0, 0x10e30, 0x11110)   // site: the machines another carries (buckets), machine **begin, **end (0x100b52584); each has
+#define CARRIER ML_GAME_VALUE(0xfe8, 0xff0, 0x1030, 0x1050)          // machine: -> the machine carrying it
+#define WL_LIFT ML_GAME_VALUE(0x1354, 0x1354, 0x1394, 0x13b4)   // wheel loader: float rad, its arms (-0.717 down, 0.767 up), then its bucket's tilt (0 its
+#define WL_TILT ML_GAME_VALUE(0x1358, 0x1358, 0x1398, 0x13b8)   // floor level, 0.785 curled back, -0.96 tipped out); lift > 0 and tilt > 0 raise and curl
 #define WL_LIP 1.36f         // m: the bucket's edge ahead of the bucket's own position, along its floor
 #define WL_REAR 0.88f
 #define WL_FRONT 1.76f       // m: the front axle ahead of the hinge
@@ -1756,7 +1757,7 @@ static void dig(Drive &d, uint8_t *in) {
 #define WL_OUT 10.0f   // m out from the bed's side: where it backs to, to come at the bed again
 
 static uintptr_t carried(uintptr_t m) {
-    uintptr_t *p = g_site ? *(uintptr_t **)(g_site + SITE_TOOLS) : 0, *e = g_site ? *(uintptr_t **)(g_site + SITE_TOOLS + 8) : 0;
+    uintptr_t *p = g_site ? *(uintptr_t **)(g_site + SITE_TOOLS) : 0, *e = p ? p + ml_vec_n(g_site + SITE_TOOLS, sizeof *p) : 0;
     for (; p && p < e && e - p < 4096; p++)
         if (*p && *(uintptr_t *)(*p + CARRIER) == m) return *p;
     return 0;
@@ -1764,7 +1765,7 @@ static uintptr_t carried(uintptr_t m) {
 
 // The grains in a loader's bucket: over its floor (from its position 1.4 m along f), between its sides.
 static int wl_grains(const Pose &b, const float f[3]) {
-    const uint8_t *p = g_site ? *(const uint8_t **)(g_site + SITE_GRAINS) : 0, *e = g_site ? *(const uint8_t **)(g_site + SITE_GRAINS + 8) : 0;
+    const uint8_t *p = g_site ? *(const uint8_t **)(g_site + SITE_GRAINS) : 0, *e = p ? p + ml_vec_n(g_site + SITE_GRAINS, 0x30) * 0x30 : 0;
     float hl = hypotf(f[0], f[2]);
     if (!p || e < p || e - p > 0x30 * 2000000 || hl < 0.1f) return 0;
     float hx = f[0] / hl, hz = f[2] / hl;
@@ -2235,7 +2236,7 @@ static void wload(Drive &d, uint8_t *in) {
 #define LANE_W 3.25f     // m: a lane (roads.toml, street lane_width)
 #define PASS_W 3.6f      // m: a pass: the blade's 4.08 m (dozer.toml) less some overlap
 #define GRADE_TOL 0.05f  // m: this near the target is done
-#define BLADE_EDGE ML_GAME_VALUE(0x1001d8520, 0x1001fb2e8, 0x1002027e0)   // dozer: its blade's lowest point, world double x, y, z, w, returned through x8 (the
+#define BLADE_EDGE ML_GAME_VALUE(0x1001d8520, 0x1001fb2e8, 0x1002027e0, 0x1002150f8)   // dozer: its blade's lowest point, world double x, y, z, w, returned through x8 (the
                                  // debug dump's "blade_edge"; the game's own grade hold servos lift on its y, 0x1001d9608)
 static float s_blade_m3 = 3;     // m³ the blade pushes before it carries it off (ponytail: the game has no figure)
 
@@ -2519,8 +2520,9 @@ static int blade_edge(uintptr_t m, float e[3]) {
     static const uint8_t CODE[16] = {0x00, 0x18, 0xc5, 0x3d, 0x01, 0x1c, 0xc5, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0xe8, 0x49, 0xf9};
     static int ok = -1;
     static const uint8_t STAGING_CODE[16] = {0x00, 0xd0, 0xc6, 0x3d, 0x01, 0xd4, 0xc6, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0x58, 0x4d, 0xf9};
+    static const uint8_t CF5E_CODE[16] = {0x00, 0xf8, 0xc6, 0x3d, 0x01, 0xfc, 0xc6, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x0a, 0xac, 0x4d, 0xf9};
     static const uint8_t B358_CODE[16] = {0x00, 0xf0, 0xc6, 0x3d, 0x01, 0xf4, 0xc6, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x09, 0x98, 0x4d, 0xf9};
-    if (ok < 0 && !(ok = !memcmp((const void *)(BLADE_EDGE + ml_slide()), ML_GAME_VALUE(CODE, STAGING_CODE, B358_CODE), sizeof CODE)))
+    if (ok < 0 && !(ok = !memcmp((const void *)(BLADE_EDGE + ml_slide()), ML_GAME_VALUE(CODE, STAGING_CODE, B358_CODE, CF5E_CODE), sizeof CODE)))
         ml_log("autopilot: the dozer's blade edge is not at 0x%lx in this build: no grading", (unsigned long)BLADE_EDGE);
     if (!ok || !in_list(m, SITE_DOZERS)) return 0;
     EdgeRet r = ((EdgeRet (*)(uintptr_t))(BLADE_EDGE + ml_slide()))(m);
@@ -2672,8 +2674,10 @@ static void grade(Drive &d, uint8_t *in) {
 // site's step makes the records of machines nobody drives neutral, then decides who rests (WAKE, 0x1008e9cfc), then
 // steps the machines, handing each a copy. So the levers of the last tick go into the game's record just before it
 // decides; the next tick makes them neutral again by itself, so a machine let go rests at once.
-#define SITE_INPUTS ML_GAME_VALUE(0x14308, 0x14578, 0x14648)
-#define WAKE ML_GAME_VALUE(0x1008e9cfc, 0x10093dd68, 0x1009478dc)   // void wake(Site *): each machine's resting byte (site + 0x22f20, staging3 0x23530) from its seat and record
+#define SITE_INPUTS ML_GAME_VALUE(0x14308, 0x14578, 0x14648, 0x14928)
+#define WAKE ML_GAME_VALUE(0x1008e9cfc, 0x10093dd68, 0x1009478dc, 0x10091c0b4)   // void wake(Site *): each machine's resting byte (site + 0x22f20, staging3 0x23530) from its seat and record
+static const uint8_t WAKE_CF5E[16] = {0xff, 0xc3, 0x05, 0xd1, 0xfc, 0x6f, 0x11, 0xa9,
+                                      0xfa, 0x67, 0x12, 0xa9, 0xf8, 0x5f, 0x13, 0xa9};
 static const uint8_t WAKE_CODE[16] = {0xff, 0x43, 0x06, 0xd1, 0xfc, 0x6f, 0x13, 0xa9,
                                       0xfa, 0x67, 0x14, 0xa9, 0xf8, 0x5f, 0x15, 0xa9};
 static struct { uintptr_t m; int tick; uint8_t in[IN_SIZE]; } g_held[MAX_DRIVES];
@@ -2880,7 +2884,60 @@ static void poll_site(void) {
     }
 }
 
+// Felled wood cleared (the hub's button): every felled tree and log on the site, their root wads with them, as the
+// game clears wood gone off the map (0x100c9a698, build 35805539 only): its toppled trees through 0x100c9a3f8(site, i), its trees
+// with a body (felled, logs) through 0x100c69cb4(site, i), from the last, on the site's step.
+#define WOOD_TREES ML_GAME_VALUE(0, 0, 0xfce0, 0xffc0)     // site: the trees, {begin, end}, 0x2e0 each: +0xe0 u8 standing, +0xe1 u8 a log, +0x2c4 its body
+#define WOOD_TOPPLED ML_GAME_VALUE(0, 0, 0xfe90, 0x10170)   // site: the toppled trees, 0x1c0 each: +0x88 its body, +0x194 u8 down
+#define WOOD_CROWNS ML_GAME_VALUE(0, 0, 0xfdf0, 0x100d0)   // site: the shed crowns (limbs on the ground), an unordered_map: {buckets, count, first, size}
+#define WOOD_PEER ML_GAME_VALUE(0, 0, 0x16004, 0x162fc)     // site: u32, its low bits set where the game leaves wood to another peer
+static const uint8_t DROP_TREE_CODE[16] = {0xff, 0x43, 0x01, 0xd1, 0xf8, 0x5f, 0x01, 0xa9, 0xf6, 0x57, 0x02, 0xa9, 0xf4, 0x4f, 0x03, 0xa9};
+static const uint8_t DROP_TOPPLED_CF5E[16] = {0xff, 0xc3, 0x02, 0xd1, 0xfa, 0x67, 0x06, 0xa9,
+                                              0xf8, 0x5f, 0x07, 0xa9, 0xf6, 0x57, 0x08, 0xa9};
+static const uint8_t DROP_TOPPLED_CODE[16] = {0xff, 0x03, 0x02, 0xd1, 0xe9, 0x23, 0x01, 0x6d, 0xfc, 0x6f, 0x02, 0xa9, 0xfa, 0x67, 0x03, 0xa9};
+static volatile int g_clear_wood;   // asked in the window, done in the site's step
+static int g_wood_cleared = -1;     // how many the last clearing took, for the window (-1: none yet; -2: not this game)
+
+static void clear_wood(uintptr_t site) {
+    int known = ml_game_build() == ML_GAME_35805539 || ml_game_build() == ML_GAME_CF5E3BC2;
+    void (*drop_tree)(uintptr_t, size_t) = (void (*)(uintptr_t, size_t))(ML_GAME_VALUE(0, 0, 0x100c69cb4, 0x100c18214) + ml_slide());
+    void (*drop_toppled)(uintptr_t, size_t) = (void (*)(uintptr_t, size_t))(ML_GAME_VALUE(0, 0, 0x100c9a3f8, 0x100c48450) + ml_slide());
+    if (!known || memcmp((const void *)drop_tree, DROP_TREE_CODE, 16) ||
+        memcmp((const void *)drop_toppled, ML_GAME_VALUE(DROP_TOPPLED_CODE, DROP_TOPPLED_CODE, DROP_TOPPLED_CODE, DROP_TOPPLED_CF5E), 16) ||
+        (*(uint32_t *)(site + WOOD_PEER) & 3)) {
+        g_wood_cleared = -2;
+        ml_log("autopilot: felled wood not cleared: not this game build, or the site's wood is another peer's (%x)",
+               *(uint32_t *)(site + WOOD_PEER));
+        return;
+    }
+    int n = 0;
+    for (size_t i = ml_vec_n(site + WOOD_TOPPLED, 0x1c0); i-- > 0;) {
+        uint8_t *t = *(uint8_t **)(site + WOOD_TOPPLED) + i * 0x1c0;
+        if (t[0x194] == 1 && *(int32_t *)(t + 0x88) != -1) drop_toppled(site, i), n++;
+    }
+    for (size_t i = ml_vec_n(site + WOOD_TREES, 0x2e0); i-- > 0;) {
+        uint8_t *t = *(uint8_t **)(site + WOOD_TREES) + i * 0x2e0;
+        if (!(t[0xe0] & 1) && *(int32_t *)(t + 0x2c4) != -1) drop_tree(site, i), n++;   // down, with a body
+    }
+    // The crowns: the map emptied, its nodes left allocated (ponytail: leaks a few KB a crown, nothing frees them
+    // short of the site's reset; freeing would need the game's own node destructor).
+    uintptr_t *map = (uintptr_t *)(site + WOOD_CROWNS);
+    size_t walked = 0;
+    for (uintptr_t *q = (uintptr_t *)map[2]; q && walked <= map[3]; q = (uintptr_t *)*q) walked++;
+    if (walked == map[3] && map[1] < (1u << 24)) {
+        memset((void *)map[0], 0, map[1] * sizeof(uintptr_t));
+        map[2] = 0, map[3] = 0, n += (int)walked;
+    } else
+        ml_log("autopilot: crowns left: the map reads %zu node(s) for a size of %zu", walked, (size_t)map[3]);
+    g_wood_cleared = n;
+    ml_log("autopilot: felled wood cleared, %d piece(s), %zu crown(s)", n, walked);
+}
+
 static void step(uintptr_t site) {
+    static int ticks;   // tests: AP_CLEAR_WOOD=N clears at the Nth step of a site
+    ticks = site == g_site ? ticks + 1 : 0;
+    if (getenv("AP_CLEAR_WOOD") && ticks == atoi(getenv("AP_CLEAR_WOOD"))) g_clear_wood = 1;
+    if (g_clear_wood) g_clear_wood = 0, clear_wood(site);
     if (site != g_site) {   // another site: the jobs' machines are gone with the last one
         for (int i = 0; i < nd; i++) drives[i].m = 0;
         g_named = 0;
@@ -3868,6 +3925,10 @@ static void hub(void) {
         ImGui::TextDisabled("%s", tr("Breakers, dozers and rollers turn any rock they touch into gravel.",
                                      "Hydraulikhammer, Planierraupen und Walzen machen jeden ber\xc3\xbc" "hrten Stein zu Schotter."));
     }
+    ImGui::Separator();
+    if (ImGui::Button(tr("Remove felled trees", "Gef\xc3\xa4" "llte B\xc3\xa4" "ume entfernen"))) g_clear_wood = 1;
+    if (g_wood_cleared == -2) ImGui::TextDisabled("%s", tr("Not with this game version, or as a guest.", "Nicht mit dieser Spielversion oder als Gast."));
+    else if (g_wood_cleared >= 0) ImGui::TextDisabled(tr("%d removed.", "%d entfernt."), g_wood_cleared);
 }
 
 static void window(void) {
@@ -3985,7 +4046,7 @@ ML_MOD_START(const char *dir) {
     ml_log("autopilot: 0 takes up its tool");
     ml_on_site_step(step);
     ml_on_frame(frame);
-    if (ml_hook(WAKE + ml_slide(), WAKE_CODE, (void *)my_wake, (void **)&real_wake))
+    if (ml_hook(WAKE + ml_slide(), ML_GAME_VALUE(WAKE_CODE, WAKE_CODE, WAKE_CODE, WAKE_CF5E), (void *)my_wake, (void **)&real_wake))
         ml_log("autopilot: no wake hook (another game build?): buckets and blades will not cut");
 }
 

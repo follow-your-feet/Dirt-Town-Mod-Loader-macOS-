@@ -27,12 +27,12 @@
 #define LEAN 0.022f      // lean into the motion, per m/s
 #define TICK (1.0f / 60)   // s a site step; the rig step is handed no time (its d0 reads 0)
 
-#define RECORDS 0x1b40      // rig machine: std::vector of body records, 0xe0 bytes; +0 the Jolt BodyID
-#define PHYSICS 0x4820      // site: the game's physics; +0x28 -> +0x38 the Jolt PhysicsSystem
+#define RECORDS ML_GAME_VALUE(0, 0, 0x1b40, 0x1d80)      // rig machine: std::vector of body records, 0xe0 bytes; +0 the Jolt BodyID
+#define PHYSICS ML_GAME_VALUE(0, 0, 0x4820, 0x47c0)      // site: the game's physics; +0x28 -> +0x38 the Jolt PhysicsSystem
 #define BODY_IFACE 0x1a0    // PhysicsSystem: its BodyInterface {lock interface, BodyManager *, broad phase}
-#define ACTIVATE 0x100349ab8   // void wake_body(site + PHYSICS, BodyID, bool): what the site's wake calls
+#define ACTIVATE ML_GAME_VALUE(0, 0, 0x100349ab8, 0x10035a2b0)   // void wake_body(site + PHYSICS, BodyID, bool): what the site's wake calls
 #define VIEW_BELOW_SITE 0xed80   // the game's view, in the main loop's frame below the site (src/camera.c)
-#define CAM_BUILD 0x1006b4fbc    // Camera build(const View *, float w, float h): +0x20 the forward, float x, y, z
+#define CAM_BUILD ML_GAME_VALUE(0, 0, 0x1006b4fbc, 0x10069af4c)    // Camera build(const View *, float w, float h): +0x20 the forward, float x, y, z
 typedef struct { uint8_t b[0x50]; } Camera;
 #define IN_CH 0x50          // input record: the item's control channels, a float each, in the file's order
 static const uint8_t ACTIVATE_CODE[16] = {0xff, 0xc3, 0x00, 0xd1, 0xf4, 0x4f, 0x01, 0xa9,
@@ -193,7 +193,7 @@ static void each_account(int put) {
 ML_MOD_START(const char *dir) {
     snprintf(g_dir, sizeof g_dir, "%s", dir);
     each_account(1);
-    if (ml_game_build() != ML_GAME_35805539 || memcmp((void *)(ACTIVATE + ml_slide()), ACTIVATE_CODE, 16)) {
+    if ((ml_game_build() != ML_GAME_35805539 && ml_game_build() != ML_GAME_CF5E3BC2) || memcmp((void *)(ACTIVATE + ml_slide()), ACTIVATE_CODE, 16)) {
         ml_log("drone: not this game build: the drone stands, it does not fly");
         return;
     }

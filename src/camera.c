@@ -6,8 +6,8 @@
 #include <string.h>
 
 #define VIEW_BELOW_SITE 0xed80   // View: double x, y, z, pad; float yaw, pitch, fov (deg), roll
-#define BUILD ML_GAME_VALUE(0x10065dd84, 0x1006acae0, 0x1006b4fbc)        // Camera build(const View *, float width, float height), returned through x8
-#define PROJECT ML_GAME_VALUE(0x100069348, 0x10006a4ec, 0x10006c67c)      // bool project(const Camera *, const double world[3], float screen[2])
+#define BUILD ML_GAME_VALUE(0x10065dd84, 0x1006acae0, 0x1006b4fbc, 0x10069af4c)        // Camera build(const View *, float width, float height), returned through x8
+#define PROJECT ML_GAME_VALUE(0x100069348, 0x10006a4ec, 0x10006c67c, 0x10006b9c8)      // bool project(const Camera *, const double world[3], float screen[2])
 
 // +0 double x, y, z; +0x20 float forward; +0x30 right; +0x40 fov (deg), width, height. project: depth along forward,
 // x = (1 + right.d / (depth tan(fov / 2) width / height)) width / 2, y = (1 - up.d / (depth tan(fov / 2))) height / 2.

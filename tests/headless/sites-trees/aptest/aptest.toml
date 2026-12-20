@@ -1,0 +1,53 @@
+name = "aptest"
+# The felled wood button's test site (TK_SITES=tests/headless/sites-trees, tests/headless/trees.sh): eight pines,
+# three felled early on ([[fell]]: one thrown, two laid toward +z), a dozer.
+
+recipe = [
+  { tool = "site_set", kind = "layers", materials = ["dirt", "rock"], thicknesses = [0.3, 40], densities = [0.6, 1], moistures = [0, 0] },
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "spawn_delete", machine = "large_loader" },
+  { tool = "machine", name = "dozer", x = 50, z = 10, yaw_deg = 0 },
+  { tool = "spawn", machine = "dozer", x = 50, z = 10, yaw_deg = 0 },
+  { tool = "tree", x = 45, z = 25, species = "pine", scale = 1.0, seed = 1000, group = "trees" },
+  { tool = "tree", x = 50, z = 25, species = "pine", scale = 1.0, seed = 1001, group = "trees" },
+  { tool = "tree", x = 55, z = 25, species = "pine", scale = 1.0, seed = 1002, group = "trees" },
+  { tool = "tree", x = 45, z = 32, species = "pine", scale = 1.0, seed = 1003, group = "trees" },
+  { tool = "tree", x = 50, z = 32, species = "pine", scale = 1.0, seed = 1004, group = "trees" },
+  { tool = "tree", x = 55, z = 32, species = "pine", scale = 1.0, seed = 1005, group = "trees" },
+  { tool = "tree", x = 60, z = 40, species = "pine", scale = 1.0, seed = 1006, group = "trees" },
+  { tool = "tree", x = 40, z = 40, species = "pine", scale = 1.0, seed = 1007, group = "trees" },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [
+  { material = "dirt", thickness = 0.3, density = 0.6 },
+  { material = "rock", thickness = 40, density = 1 },
+]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [60.0, 25.0]
+yaw = 0
+
+[[fell]]
+tick = 120
+tree = [45, 25]
+throw = true
+
+[[fell]]
+tick = 130
+tree = [50, 25]
+butt = [50, 35]
+
+[[fell]]
+tick = 140
+tree = [55, 25]
+butt = [55, 35]
+butt_y = 0
+keep_m = 4

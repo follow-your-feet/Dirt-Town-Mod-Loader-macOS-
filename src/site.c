@@ -2,7 +2,7 @@
 // runs what the mods asked for there.
 #include "loader.h"
 
-#define SITE_STEP ML_GAME_VALUE(0x100a44264, 0x100aa2b24, 0x100aaeb00)   // void step(Site*)
+#define SITE_STEP ML_GAME_VALUE(0x100a44264, 0x100aa2b24, 0x100aaeb00, 0x100a73cb0)   // void step(Site*)
 static const uint8_t STEP_PROLOGUE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
                                           0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d};
 

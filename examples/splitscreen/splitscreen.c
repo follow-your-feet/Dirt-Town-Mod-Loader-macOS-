@@ -324,8 +324,8 @@ static void place_window(void) {
 // Two clamps hold the zoom: the mouse wheel's and the one on the zoom saved in the settings.
 static void zoom_out_further(void) {
     const struct { uintptr_t at; uint32_t was, now; } p[] = {
-        {ML_GAME_VALUE(0x100635358, 0x10067b73c, 0x100683990), 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
-        {ML_GAME_VALUE(0x10077ca44, 0x1007cb890, 0x1007d3dd8), 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
+        {ML_GAME_VALUE(0x100635358, 0x10067b73c, 0x100683990, 0x10066de14), 0x1e2e9001, 0x1e211001},   // fmov s1, #1.25 -> #3.0
+        {ML_GAME_VALUE(0x10077ca44, 0x1007cb890, 0x1007d3dd8, 0x1007b0654), 0x1e2e9009, 0x1e211009},   // fmov s9, #1.25 -> #3.0
     };
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) {
         uintptr_t at = p[i].at + ml_slide();
@@ -342,11 +342,14 @@ static const char *g_label = "2 players";   // "2 Spieler" on a German Mac (the 
 typedef struct { char label[24]; int action, extra; } Entry;   // label: libc++ short string, its length in byte 23
 static void (*push_entry)(void *vec, Entry *e);
 static void (*real_build)(void **vec, void *site);
+static Entry *entries_end(void **vec) {   // std::vector {begin, end}; CF5E3BC2 the game's own {begin, count, capacity}
+    return ml_game_build() == ML_GAME_CF5E3BC2 ? (Entry *)vec[0] + (size_t)vec[1] : (Entry *)vec[1];
+}
 static void my_build(void **vec, void *site) {
     real_build(vec, site);
     if (!g_on || !g_split) return;
     Entry *host = NULL, *after = NULL;   // after the host entries: "host" (action 2), "host new" (3)
-    for (Entry *e = vec[0]; e < (Entry *)vec[1]; e++) {
+    for (Entry *e = vec[0]; e < entries_end(vec); e++) {
         if (e->action == 2) host = e;
         if (e->action == 2 || e->action == 3) after = e;
     }
@@ -357,8 +360,8 @@ static void my_build(void **vec, void *site) {
     ours.label[23] = (char)n;
     push_entry(vec, &ours);
     // moved there by its bytes: a libc++ string holds no pointer into itself
-    Entry *e = vec[0], last = ((Entry *)vec[1])[-1];
-    size_t count = (Entry *)vec[1] - e;
+    Entry *e = vec[0], last = entries_end(vec)[-1];
+    size_t count = entries_end(vec) - e;
     memmove(e + at + 1, e + at, (count - 1 - at) * sizeof *e);
     e[at] = last;
 }
@@ -378,7 +381,8 @@ static void card_button(void) {
                                       0xfa, 0x67, 0x09, 0xa9, 0xf8, 0x5f, 0x0a, 0xa9};
     static const uint8_t button[16] = {0xff, 0x83, 0x05, 0xd1, 0xef, 0x3b, 0x0c, 0x6d,
                                        0xed, 0x33, 0x0d, 0x6d, 0xeb, 0x2b, 0x0e, 0x6d};
-    static const uint8_t push[4] = {0xf8, 0x5f, 0xbc, 0xa9};
+    static const uint8_t push_old[4] = {0xf8, 0x5f, 0xbc, 0xa9}, push_cf5e[4] = {0xff, 0x83, 0x01, 0xd1};
+    const uint8_t *push = ml_game_build() == ML_GAME_CF5E3BC2 ? push_cf5e : push_old;
     CFArrayRef langs = CFLocaleCopyPreferredLanguages();
     char lang[16] = "";
     if (langs && CFArrayGetCount(langs) > 0)
@@ -386,13 +390,13 @@ static void card_button(void) {
     if (langs) CFRelease(langs);
     if (!strncmp(lang, "de", 2)) g_label = "2 Spieler";
     uintptr_t s = ml_slide();
-    if (memcmp((void *)(ML_GAME_VALUE(0x100c63fd4, 0x100cd1bac, 0x100ce05b4) + s), push, 4) ||
-        ml_hook(ML_GAME_VALUE(0x100c635a8, 0x100cd0f80, 0x100cdf988) + s, build, (void *)my_build, (void **)&real_build) ||
-        ml_hook(ML_GAME_VALUE(0x100ca1068, 0x100d1e360, 0x100d2cda0) + s, button, (void *)my_button, (void **)&real_button)) {
+    if (memcmp((void *)(ML_GAME_VALUE(0x100c63fd4, 0x100cd1bac, 0x100ce05b4, 0x100c8d378) + s), push, 4) ||
+        ml_hook(ML_GAME_VALUE(0x100c635a8, 0x100cd0f80, 0x100cdf988, 0x100c8c758) + s, build, (void *)my_build, (void **)&real_build) ||
+        ml_hook(ML_GAME_VALUE(0x100ca1068, 0x100d1e360, 0x100d2cda0, 0x100cd9cfc) + s, button, (void *)my_button, (void **)&real_button)) {
         ml_log("splitscreen: site card not found, another game build?");
         return;
     }
-    push_entry = (void (*)(void *, Entry *))(ML_GAME_VALUE(0x100c63fd4, 0x100cd1bac, 0x100ce05b4) + s);
+    push_entry = (void (*)(void *, Entry *))(ML_GAME_VALUE(0x100c63fd4, 0x100cd1bac, 0x100ce05b4, 0x100c8d378) + s);
 }
 
 static void frame(void) {

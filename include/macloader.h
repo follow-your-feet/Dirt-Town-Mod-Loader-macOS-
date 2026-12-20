@@ -41,10 +41,26 @@ uintptr_t ml_slide(void);
 #define ML_GAME_D2C66119 0xD2C66119u
 #define ML_GAME_C490278E 0xC490278Eu
 #define ML_GAME_35805539 0x35805539u
+#define ML_GAME_CF5E3BC2 0xCF5E3BC2u
 uint32_t ml_game_build(void);
-// For the two known builds, in release order. Only use after game identification.
-#define ML_GAME_VALUE(beta, staging3, b358) \
-    (ml_game_build() == ML_GAME_35805539 ? (b358) : ml_game_build() == ML_GAME_C490278E ? (staging3) : (beta))
+// For the known builds, in release order. Only use after game identification.
+#define ML_GAME_VALUE(beta, staging3, b358, cf5e)                                               \
+    (ml_game_build() == ML_GAME_CF5E3BC2   ? (cf5e)                                            \
+     : ml_game_build() == ML_GAME_35805539 ? (b358)                                            \
+     : ml_game_build() == ML_GAME_C490278E ? (staging3)                                        \
+                                           : (beta))
+// The game's lists at v: std::vector {begin, end, capacity} up to 35805539, since CF5E3BC2 its own {begin, count,
+// capacity}. Their count of elements of size bytes; ml_vec_set writes a begin and count back the same way.
+static inline size_t ml_vec_n(uintptr_t v, size_t size) {
+    uintptr_t b = *(const uintptr_t *)v, e = *(const uintptr_t *)(v + 8);
+    if (ml_game_build() == ML_GAME_CF5E3BC2) return b ? (size_t)e : 0;
+    return b && e > b ? (e - b) / size : 0;
+}
+static inline void ml_vec_set(uintptr_t v, void *b, size_t n, size_t cap, size_t size) {
+    *(void **)v = b;
+    *(uintptr_t *)(v + 8) = ml_game_build() == ML_GAME_CF5E3BC2 ? n : (uintptr_t)b + n * size;
+    *(uintptr_t *)(v + 16) = ml_game_build() == ML_GAME_CF5E3BC2 ? cap : (uintptr_t)b + cap * size;
+}
 // Writes bytes over the game's code. 0 on success.
 int ml_write_code(uintptr_t at, const void *bytes, size_t n);
 // Hooks the game function at target (slid) whose first 16 bytes must equal expect; *original gets a function that

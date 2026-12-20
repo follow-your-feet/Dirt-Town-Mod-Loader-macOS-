@@ -24,23 +24,23 @@
 #include <string.h>
 #include <time.h>
 
-#define SEARCH 0x1008f9dac      // (site, x8: Found *, const double p[4], const float *hammer): the rock at p
-#define TOOL 0x10021ac30        // (machine): the machine's tool, its class's values at +0x1040
-#define SITE_EXCAVATORS 0x10f68 // site: its excavators, a std::vector<Machine *> behind a pointer
-#define CLASS_TOOL 0x1040       // tool: its class's values (parsed toml); the tool's frame below
-#define TOOL_AXES 0x10a0        // tool: float[3][4], its x, y, z axes (z along the chisel)
-#define TOOL_AT 0x10e0          // tool: double[4], its origin
+#define SEARCH ML_GAME_VALUE(0, 0, 0x1008f9dac, 0x1008cd684)      // (site, x8: Found *, const double p[4], const float *hammer): the rock at p
+#define TOOL ML_GAME_VALUE(0, 0, 0x10021ac30, 0x10022cd30)        // (machine): the machine's tool, its class's values at +0x1040
+#define SITE_EXCAVATORS ML_GAME_VALUE(0, 0, 0x10f68, 0x11248) // site: its excavators, a std::vector<Machine *> behind a pointer
+#define CLASS_TOOL ML_GAME_VALUE(0, 0, 0x1040, 0x1060)       // tool: its class's values (parsed toml); the tool's frame below
+#define TOOL_AXES ML_GAME_VALUE(0, 0, 0x10a0, 0x10c0)        // tool: float[3][4], its x, y, z axes (z along the chisel)
+#define TOOL_AT ML_GAME_VALUE(0, 0, 0x10e0, 0x1100)          // tool: double[4], its origin
 #define LIP 0x138c              // class: float, the chisel's point along z
 #define HAMMER 0x11e0           // class: the [hammer] values, what SEARCH gets
 #define REACH 0x11ec            //   reach
 #define BLOCK 0xa0              //   all of them, 0x11e0 to 0x1280
-#define BLAST 0x1008fb79c       // (site, const double p[4], const uint8_t *options, float radius): rocks at p broken
-#define BLADE_EDGE 0x1002027e0  // (dozer): its blade's lowest point, world doubles, returned through x8
-#define SITE_DOZERS 0x10f38     // site: its dozers, as SITE_EXCAVATORS
-#define SITE_ROCKS 0x10d60      // site: its rocks, begin and end, 0x480 each: u32 body id, +0x20 volume (double)
+#define BLAST ML_GAME_VALUE(0, 0, 0x1008fb79c, 0x1008cf014)       // (site, const double p[4], const uint8_t *options, float radius): rocks at p broken
+#define BLADE_EDGE ML_GAME_VALUE(0, 0, 0x1002027e0, 0x1002150f8)  // (dozer): its blade's lowest point, world doubles, returned through x8
+#define SITE_DOZERS ML_GAME_VALUE(0, 0, 0x10f38, 0x11218)     // site: its dozers, as SITE_EXCAVATORS
+#define SITE_ROCKS ML_GAME_VALUE(0, 0, 0x10d60, 0x11040)      // site: its rocks, begin and end, 0x480 each: u32 body id, +0x20 volume (double)
 #define ROCK_SIZE 0x480
-#define WORLD 0x4820            // site: the physics world, BODY's first argument
-#define BODY 0x100343024        // (world, u32 id): a body's axes and place, returned through x8
+#define WORLD ML_GAME_VALUE(0, 0, 0x4820, 0x47c0)            // site: the physics world, BODY's first argument
+#define BODY ML_GAME_VALUE(0, 0, 0x100343024, 0x100353150)        // (world, u32 id): a body's axes and place, returned through x8
 
 // Where along the breaker a rock touches, behind the point: m back, and how far from the axis counts. The chisel is
 // 0.08 m thick and 0.58 m long (breaker.toml's shell), then the housing 0.3 m: a rock beside the chisel meets the
@@ -51,15 +51,18 @@ static const uint8_t SEARCH_CODE[16] = {0xeb, 0x2b, 0xb8, 0x6d, 0xe9, 0x23, 0x01
                                         0xfc, 0x6f, 0x02, 0xa9, 0xfa, 0x67, 0x03, 0xa9};
 static const uint8_t BLAST_CODE[16] = {0xef, 0x3b, 0xb6, 0x6d, 0xed, 0x33, 0x01, 0x6d,
                                        0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d};
-#define KIND 0x1008f8e54     // the hammer's: the ground's material at a point
-#define HARD_MASK 0x10049d11c   // the materials the hammer bites as hard, a bit each
-#define ROCK_MASK 0x10049c99c   // and those it bites as rock
-#define MATERIALS 0x2fd8        // site + : the materials' vector
+#define KIND ML_GAME_VALUE(0, 0, 0x1008f8e54, 0x1008cc74c)     // the hammer's: the ground's material at a point
+#define HARD_MASK ML_GAME_VALUE(0, 0, 0x10049d11c, 0x10049ea14)   // the materials the hammer bites as hard, a bit each
+#define ROCK_MASK ML_GAME_VALUE(0, 0, 0x10049c99c, 0x10049e2f4)   // and those it bites as rock
+#define MATERIALS ML_GAME_VALUE(0, 0, 0x2fd8, 0x2f78)        // site + : the materials' vector
 static const uint8_t KIND_CODE[16] = {0xe9, 0x23, 0xba, 0x6d, 0xfa, 0x67, 0x01, 0xa9, 0xf8, 0x5f, 0x02, 0xa9, 0xf6, 0x57, 0x03, 0xa9};
+static const uint8_t HARD_CF5E[16] = {0x0a, 0x04, 0x40, 0xf9, 0x08, 0x04, 0x80, 0x52, 0x5f, 0x81, 0x00, 0xf1, 0x48, 0x31, 0x88, 0x9a};
 static const uint8_t HARD_CODE[16] = {0x09, 0x20, 0x40, 0xa9, 0x08, 0x01, 0x09, 0xeb, 0xe0, 0x01, 0x00, 0x54, 0x08, 0xfd, 0x43, 0x93};
+static const uint8_t ROCK_CF5E[16] = {0x09, 0x04, 0x40, 0xf9, 0x08, 0x04, 0x80, 0x52, 0x3f, 0x81, 0x00, 0xf1, 0x28, 0x31, 0x88, 0x9a};
 static const uint8_t ROCK_CODE[16] = {0x0a, 0x20, 0x40, 0xa9, 0x08, 0x01, 0x0a, 0xeb, 0xe0, 0x01, 0x00, 0x54, 0x08, 0xfd, 0x43, 0x93};
 static const uint8_t BODY_CODE[16] = {0xff, 0x83, 0x00, 0xd1, 0xfd, 0x7b, 0x01, 0xa9,
                                       0xfd, 0x43, 0x00, 0x91, 0xa1, 0xc3, 0x1f, 0xb8};
+static const uint8_t EDGE_CF5E[16] = {0x00, 0xf8, 0xc6, 0x3d, 0x01, 0xfc, 0xc6, 0x3d, 0x00, 0x05, 0x00, 0xad, 0x0a, 0xac, 0x4d, 0xf9};
 static const uint8_t EDGE_CODE[16] = {0x00, 0xf0, 0xc6, 0x3d, 0x01, 0xf4, 0xc6, 0x3d,
                                       0x00, 0x05, 0x00, 0xad, 0x09, 0x98, 0x4d, 0xf9};
 
@@ -102,10 +105,10 @@ static void tune(uintptr_t cls, int on) {
 
 // The chisel's axis of the excavator whose breaker point (moved out by reach) is p: its point and unit direction.
 static int chisel(uintptr_t site, uintptr_t cls, const double *p, double tip[3], float dir[3]) {
-    uintptr_t *v = *(uintptr_t **)(site + SITE_EXCAVATORS);
+    uintptr_t v = *(uintptr_t *)(site + SITE_EXCAVATORS), *m0 = v ? *(uintptr_t **)v : 0;
     float reach = *(float *)(cls + REACH), best = 1;   // within 1 m: the call is for this one
     int found = 0;
-    for (uintptr_t *m = v ? (uintptr_t *)v[0] : 0; m && m < (uintptr_t *)v[1]; m++) {
+    for (uintptr_t *m = m0; m && m < m0 + ml_vec_n(v, sizeof *m); m++) {
         uintptr_t t = ((uintptr_t (*)(uintptr_t))(TOOL + ml_slide()))(*m);
         if (!t || *(uintptr_t *)(t + CLASS_TOOL) != cls) continue;
         const float *z = (const float *)(t + TOOL_AXES + 32);
@@ -191,9 +194,9 @@ static void (*blast)(uintptr_t site, const double *p, const uint8_t *options, fl
 static Edge (*blade_edge)(uintptr_t dozer);
 
 static int listed(uintptr_t site, size_t list, uintptr_t m) {
-    uintptr_t *v = *(uintptr_t **)(site + list);
-    for (uintptr_t *i = v ? (uintptr_t *)v[0] : 0; i && i < (uintptr_t *)v[1]; i++)
-        if (*i == m) return 1;
+    uintptr_t v = *(uintptr_t *)(site + list);
+    for (size_t i = 0, n = v ? ml_vec_n(v, sizeof m) : 0; i < n; i++)
+        if ((*(uintptr_t **)v)[i] == m) return 1;
     return 0;
 }
 
@@ -380,7 +383,7 @@ static void step(uintptr_t site) {
     // ponytail: every rock each step while a dozer or roller is about; a grid of them if big sites stutter
     double hit[16][3];
     int nh = 0;
-    uintptr_t b = *(uintptr_t *)(site + SITE_ROCKS), e = *(uintptr_t *)(site + SITE_ROCKS + 8);
+    uintptr_t b = *(uintptr_t *)(site + SITE_ROCKS), e = b + ml_vec_n(site + SITE_ROCKS, ROCK_SIZE) * ROCK_SIZE;
     for (uintptr_t r = b; r && r < e && nh < 16; r += ROCK_SIZE) {
         Body body = body_of(site + WORLD, *(uint32_t *)r);
         float size = 0.6f * cbrtf((float)*(double *)(r + 0x20));   // about its half size
@@ -415,7 +418,10 @@ ML_MOD_START(const char *dir) {
     g_debug = getenv("SUPERHAMMER_DEBUG") != 0;
     superhammer_on = getenv("SUPERHAMMER") != 0;
     if (getenv("SUPERHAMMER_PIECE")) g_super[3].v = strtof(getenv("SUPERHAMMER_PIECE"), 0);   // tests
-    if (ml_game_build() != ML_GAME_35805539) { ml_log("superhammer: not this game build, off"); return; }
+    if (ml_game_build() != ML_GAME_35805539 && ml_game_build() != ML_GAME_CF5E3BC2) {
+        ml_log("superhammer: not this game build, off");
+        return;
+    }
     if (ml_hook(SEARCH + ml_slide(), SEARCH_CODE, (void *)my_search, (void **)&real_search)) {
         ml_log("superhammer: no hook, off");
         return;
@@ -424,9 +430,9 @@ ML_MOD_START(const char *dir) {
     if (!memcmp((const void *)(BLAST + ml_slide()), BLAST_CODE, 16)) {
         blast = (void (*)(uintptr_t, const double *, const uint8_t *, float))(BLAST + ml_slide());
         if (!memcmp((const void *)(BODY + ml_slide()), BODY_CODE, 16)) body_of = (Body (*)(uintptr_t, uint32_t))(BODY + ml_slide());
-        if (!memcmp((const void *)(BLADE_EDGE + ml_slide()), EDGE_CODE, 16)) blade_edge = (Edge (*)(uintptr_t))(BLADE_EDGE + ml_slide());
-        if (!memcmp((const void *)(KIND + ml_slide()), KIND_CODE, 16) && !memcmp((const void *)(HARD_MASK + ml_slide()), HARD_CODE, 16) &&
-            !memcmp((const void *)(ROCK_MASK + ml_slide()), ROCK_CODE, 16)) {
+        if (!memcmp((const void *)(BLADE_EDGE + ml_slide()), ML_GAME_VALUE(EDGE_CODE, EDGE_CODE, EDGE_CODE, EDGE_CF5E), 16)) blade_edge = (Edge (*)(uintptr_t))(BLADE_EDGE + ml_slide());
+        if (!memcmp((const void *)(KIND + ml_slide()), KIND_CODE, 16) && !memcmp((const void *)(HARD_MASK + ml_slide()), ML_GAME_VALUE(HARD_CODE, HARD_CODE, HARD_CODE, HARD_CF5E), 16) &&
+            !memcmp((const void *)(ROCK_MASK + ml_slide()), ML_GAME_VALUE(ROCK_CODE, ROCK_CODE, ROCK_CODE, ROCK_CF5E), 16)) {
             kind_at = (int (*)(uintptr_t, const double *, double *))(KIND + ml_slide());
             hard_mask = (uint32_t (*)(uintptr_t))(HARD_MASK + ml_slide());
             rock_mask = (uint32_t (*)(uintptr_t))(ROCK_MASK + ml_slide());

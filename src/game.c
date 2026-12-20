@@ -22,6 +22,7 @@ uint32_t ml_identify_game(const struct mach_header_64 *h) {
             if (!strcmp(uuid, "D2C66119-9835-3851-8EDE-4BCA9354C1C6")) return ML_GAME_D2C66119;
             if (!strcmp(uuid, "C490278E-6B10-378E-8A72-D769FB52AEDB")) return ML_GAME_C490278E;
             if (!strcmp(uuid, "35805539-00F6-3969-8289-D8FCDB79C175")) return ML_GAME_35805539;
+            if (!strcmp(uuid, "CF5E3BC2-DA54-39D5-801C-3FD6C06C0FCB")) return ML_GAME_CF5E3BC2;
             return 0;
         }
         left -= cmd->cmdsize;

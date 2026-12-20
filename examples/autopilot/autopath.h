@@ -51,8 +51,8 @@ static float ap_ground(float x, float z) { return s_test_ground ? s_test_ground(
 #else
 static float ap_ground(float x, float z) { return ground(x, z, NAN); }
 #include "../terrain.h"
-#define G_MATS ML_GAME_VALUE(0x2f78, 0x2f98, 0x2fd8)   // site's vector of materials, the name first
-#define G_MAT_SIZE ML_GAME_VALUE(0x160u, 0x168u, 0x168u)
+#define G_MATS ML_GAME_VALUE(0x2f78, 0x2f98, 0x2fd8, 0x2f78)   // site's materials, the name first: {begin, end}; CF5E3BC2 {begin, count}
+#define G_MAT_SIZE ML_GAME_VALUE(0x160u, 0x168u, 0x168u, 0x168u)
 struct ApColRef { uint64_t id; uint32_t slot; };
 struct ApCol { float bottom, unused; uint32_t loose, materials; float layer[4]; };
 
@@ -69,6 +69,7 @@ static uintptr_t g_mat_site;
 static void read_materials(void) {
     g_mat_site = g_site, g_nmat = 0;
     uintptr_t b = *(uintptr_t *)(g_site + G_MATS), e = *(uintptr_t *)(g_site + G_MATS + 8);
+    if (ml_game_build() == ML_GAME_CF5E3BC2 && e <= 32) e = b + e * G_MAT_SIZE;
     if (!b || (b & 7) || e < b || (e - b) % G_MAT_SIZE || (e - b) / G_MAT_SIZE > 32) {
         ml_log("autopilot: the site's materials not where expected (%#lx..%#lx): ground read as %.1f", (unsigned long)b,
                (unsigned long)e, SOIL_DEFAULT);

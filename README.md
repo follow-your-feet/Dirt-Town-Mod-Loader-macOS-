@@ -54,7 +54,9 @@ they cannot do yet.
   the load stick of the haul job it names. "+ Grade" adds a **grade job**: a dozer cuts and fills a road (with its
   lanes) or a plane to one colour of grade sticks, a set depth per pass, pushing spoil to low spots or a pile. Each
   job lists only machines that fit it. Each site has its own networks and jobs. Speeds: `autopilot.toml` in the
-  mod's folder. Load and grade jobs are new and barely tested: a wheel loader does not dig yet.
+  mod's folder. Load and grade jobs are new and barely tested: a wheel loader does not dig yet. Its Mac Mod Loader
+  window (**0**) also has **Remove felled trees**: every felled tree and log on the site goes, with its root wad
+  and the twigs of their crowns (standing trees stay).
 - **Example mod, superhammer: Destruction Mode** ([examples/superhammer](examples/superhammer)): the excavator's
   hydraulic breaker turns any rock it touches, whatever its size, into gravel at the first blow, the side of its
   chisel included, and bites a rock face (a wall too) at the first blow; dozers (the Bulldozer D11 and Dozer XL mods too), rollers
