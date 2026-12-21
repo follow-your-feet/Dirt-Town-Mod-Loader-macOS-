@@ -109,6 +109,7 @@ static int chisel(uintptr_t site, uintptr_t cls, const double *p, double tip[3],
     float reach = *(float *)(cls + REACH), best = 1;   // within 1 m: the call is for this one
     int found = 0;
     for (uintptr_t *m = m0; m && m < m0 + ml_vec_n(v, sizeof *m); m++) {
+        if (!*m) continue;   // a slot the game left empty: it skips those too
         uintptr_t t = ((uintptr_t (*)(uintptr_t))(TOOL + ml_slide()))(*m);
         if (!t || *(uintptr_t *)(t + CLASS_TOOL) != cls) continue;
         const float *z = (const float *)(t + TOOL_AXES + 32);
