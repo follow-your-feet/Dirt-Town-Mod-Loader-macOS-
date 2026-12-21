@@ -1,0 +1,29 @@
+name = "aptest"
+# The shovel's test site (tests/headless/shovel.sh): 1 m of dirt over rock, a rock buried in the dirt just ahead of
+# the player. Layers are listed from the bottom up.
+
+recipe = [
+  { tool = "site_set", kind = "layers", materials = ["rock", "dirt"], thicknesses = [40, 1.0], densities = [1, 0.6], moistures = [0, 0] },
+  { tool = "site_set", kind = "weather", season = "summer", wetness = 0 },
+  { tool = "spawn_delete", machine = "large_loader" },
+  { tool = "spawn_delete", machine = "dozer" },
+  { tool = "machine", name = "excavator", x = 40, z = 40, yaw_deg = 0 },
+  { tool = "rock", x = 60, z = 28.5, half = [0.4, 0.3, 0.4], y = 29.55, rot = [0, 0, 0, 1], variant = 1, moss = 0 },
+]
+
+[site]
+cells = 512
+cell_size = 0.25
+base = 0.0
+layers = [
+  { material = "rock", thickness = 40, density = 1 },
+  { material = "dirt", thickness = 1.0, density = 0.6 },
+]
+
+[field]
+spacing = 10
+height = 30
+
+[avatar]
+position = [60.0, 25.0]
+yaw = 0

@@ -31,7 +31,7 @@ static void load(void) {
             for (int k = ImGuiKey_Keyboard_BEGIN; k < ImGuiKey_Keyboard_END; k++)
                 if (strcmp(ImGui::GetKeyName((ImGuiKey)k), name) == 0) g_key = (ImGuiKey)k;
     if (f) fclose(f);
-    ml_log("shovel: %s takes it up, a left click digs or lays", ImGui::GetKeyName(g_key));
+    ml_log("shovel: %s takes it up, left click digs, right click lays, the wheel sizes it", ImGui::GetKeyName(g_key));
 }
 
 static void save(void) {
@@ -61,27 +61,30 @@ static void keys(void) {
         }
 }
 
-// The icons (assets/shovel_empty.png, shovel_full.png in the mod's folder) in slot 9 of the belt, drawn by the loader.
-static void *g_icon[2];   // empty, full
+// The icon (assets/shovel_full.png in the mod's folder) in slot 9 of the belt, drawn by the loader.
+static void *g_icon;
 
 static void hud(void) {
     static bool loaded;
     if (!loaded) {
         loaded = true;
         char path[1200];
-        snprintf(path, sizeof path, "%s/assets/shovel_empty.png", shovel_dir);
-        g_icon[0] = ml_icon(path);
         snprintf(path, sizeof path, "%s/assets/shovel_full.png", shovel_dir);
-        g_icon[1] = ml_icon(path);
+        g_icon = ml_icon(path);
     }
     MlBelt b;
     if (!shovel_foot || !ml_belt(&b)) return;   // no belt: in a menu or a machine
-    ml_belt_slot(ImGui::GetKeyName(g_key), g_icon[shovel_load > 0], shovel_on);
+    ml_belt_slot(ImGui::GetKeyName(g_key), g_icon, shovel_on);
     if (!shovel_on) return;
-    ml_hint(shovel_load > 0 ? tr("Lay the soil", "Erde ablegen") : tr("Dig", "Graben"), "LMB");
+    ml_hint(tr("Dig", "Graben"), "LMB");
+    ml_hint(tr("Lay soil", "Erde aufschütten"), "RMB");
+    ml_hint(tr("Size", "Größe"), tr("Wheel", "Mausrad"));
     ml_hint(ml_tr("No tool"), "1");
-    ImVec2 d = ImGui::GetIO().DisplaySize;   // the aim mark, as the spray can's
-    ImGui::GetForegroundDrawList()->AddCircle(ImVec2(d.x / 2, d.y / 2), d.y * 0.006f, IM_COL32(255, 255, 255, 230), 0, 2.0f);
+    // The aim mark, as the spray can's; it grows with the shovel's radius (0.45 m: the spray can's size).
+    // ponytail: a fixed scale, not the disc's true size on screen (that would need the camera's projection)
+    ImVec2 d = ImGui::GetIO().DisplaySize;
+    ImGui::GetForegroundDrawList()->AddCircle(ImVec2(d.x / 2, d.y / 2), d.y * 0.006f * shovel_radius / 0.45f,
+                                              IM_COL32(255, 255, 255, 230), 0, 2.0f);
 }
 
 // The game draws its controls window itself, it is no Dear ImGui list, so no row can be added to it: the shovel's

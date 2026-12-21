@@ -223,13 +223,37 @@ looking for triples near the walker at ground height (`dev near`).
 ## The shovel
 
 `examples/shovel` is a code mod. `shovel.c`: an AppKit local event monitor (added on the first site step; at
-load AppKit is not up yet) takes the left click while the shovel is in hand, the player is on foot, no window
-wants the mouse and the cursor is hidden (when it shows, the click is the game's: it takes the mouse back after
-Cmd+Tab). On the next site step the shovel thins the layers of the cells in a 0.45 m disc at the aim (ahead of
-the walker when the aim is over 6 m away), or lays the same volume and material there as a cone. Taking it up
-presses the game's "no tool" key 1, so the game puts its own tool away. `shovel_ui.cpp`: its key, slot 9 drawn
-as the game draws its slots, the game's chosen slot drawn as unchosen while the shovel is in hand, the aim mark,
-and the key field in the controls window's header.
+load AppKit is not up yet) takes the left and right buttons and the scroll wheel while the shovel is in hand, the
+player is on foot, no window wants the mouse and the cursor is hidden (when it shows, the click is the game's: it takes
+the mouse back after Cmd+Tab); a button's release is swallowed too when its press was. While the left button is held,
+every 4 site steps the columns in a disc at the aim (ahead of the walker when the aim is over 6 m away) lose soil,
+1 m a second, the same depth across the disc: their layers from the top down, stopping at the first hard one (the
+breaker's masks, `0x10049ea14`/`0x10049e2f4` in CF5E3BC2: asphalt, ice, rock, concrete, quartz). Layers are stored
+bottom first (a site's `layers` list too). Rocks lying in the soil stay where they are, even with the soil under them
+gone. The right button lays the soil found at the aim (else the soil last dug) at the same pace. The wheel sets the
+disc's radius, 0.2 to 4 m. Taking it up presses the game's "no tool" key 1, so the game puts its own tool away.
+`shovel_ui.cpp`: its key, slot 9 drawn as the game draws its slots, the game's chosen slot drawn as unchosen while
+the shovel is in hand, the aim mark (its size follows the radius), and the key field in the controls window's header.
+`ground_view.c`: the ground hidden (below). `tests/headless/shovel.sh` digs, lays and hides without clicks
+(`SHOVEL_FAKE`, `SHOVEL_HIDE`, site `tests/headless/sites-shovel`: 1 m dirt over rock, a rock buried in it).
+
+## Drawing
+
+CF5E3BC2. The game draws through SDL GPU (SDL3, linked in, with its dynamic API: each function's body is
+`SDL_..._REAL`, named in its error messages). `0x100d049cc(device, const char *name, ...)` loads a graphics shader
+from `shaders/<name>.metallib`, `0x100d04b34(device, name, info)` a compute pipeline.
+`SDL_CreateGPUGraphicsPipeline_REAL` `0x100d7b6f4` (info: vertex shader at +0, fragment +8),
+`SDL_BindGPUGraphicsPipeline_REAL` `0x100d7cbbc`, draws: `0x100d7cf0c` (plain), `0x100d7fe6c` (indexed),
+`0x100d8027c`, `0x100d803bc` (indirect); each calls the backend through the device's table, +0x130, +0x128, +0x138,
++0x140. `0x100d7fcac`, next to them, binds buffers (slots < 9), it draws nothing. Compute: bind `0x100d80914`,
+dispatch `0x100d80f54`, indirect `0x100d812d8`.
+
+A frame: shadows (`*_shadow_vs` + `depth_fs`), `cloud_map_fs`, `sky_fs`, `terrain_vs`/`terrain_fs` (one draw, all
+the ground), `clod_*` (crumbs on it, built by the compute `clods_crust`), `rock_*`, `mesh_*`, `part_*`, `tube_vs`
+(machines, the walker), `skin_tex_*`, then `outline`, `bright`, `bloom_down`, `composite`, `fxaa` (fullscreen) and
+Dear ImGui. Passes are recorded on several threads: whatever tracks the bound pipeline must be per thread. Skipping
+the draws of the `terrain_*` and `clod_*` pipelines leaves the ground out (`examples/shovel/ground_view.c`); skipping
+all draws leaves the window showing an old frame.
 
 ## Machines
 

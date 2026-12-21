@@ -3905,25 +3905,28 @@ static void grade_view(Job &j) {
 }
 
 // The window's first level, the Mac Mod Loader's: the autopilot one level down, and the other code mods' switches.
-// Destruction mode (examples/superhammer) is a mod of its own: its switch is its exported superhammer_on, shown while
-// that mod is loaded and not switched off.
-static int *superhammer(void) {
-    static int *on, *live;
-    if (!on) {
-        char p[1200];
-        snprintf(p, sizeof p, "%s/../superhammer/superhammer.dylib", g_dir);
-        if (void *h = dlopen(p, RTLD_NOLOAD | RTLD_LAZY))
-            on = (int *)dlsym(h, "superhammer_on"), live = (int *)dlsym(h, "superhammer_live");
-    }
+// Destruction mode (examples/superhammer) and the shovel's ground view (examples/shovel) are mods of their own: each
+// switch is an int the mod exports, shown while that mod is loaded and not switched off (its "live" int).
+static int *mod_switch(const char *mod, const char *on_name, const char *live_name) {
+    char p[1200];
+    snprintf(p, sizeof p, "%s/../%s/%s.dylib", g_dir, mod, mod);
+    void *h = dlopen(p, RTLD_NOLOAD | RTLD_LAZY);
+    int *on = h ? (int *)dlsym(h, on_name) : 0, *live = h ? (int *)dlsym(h, live_name) : 0;
     return on && live && *live ? on : 0;
 }
 static void hub(void) {
     if (ImGui::Selectable("Autopilot  >", false, 0, ImVec2(300, 0))) g_hub = 0;
-    if (int *on = superhammer()) {
+    if (int *on = mod_switch("superhammer", "superhammer_on", "superhammer_live")) {
         bool b = *on;
         if (ImGui::Checkbox("Destruction Mode", &b)) *on = b;
         ImGui::TextDisabled("%s", tr("Breakers, dozers and rollers turn any rock they touch into gravel.",
                                      "Hydraulikhammer, Planierraupen und Walzen machen jeden ber\xc3\xbc" "hrten Stein zu Schotter."));
+    }
+    if (int *on = mod_switch("shovel", "shovel_hide_ground", "shovel_ground_live")) {
+        bool b = *on;
+        if (ImGui::Checkbox(tr("Hide the ground", "Erde ausblenden"), &b)) *on = b;
+        ImGui::TextDisabled("%s", tr("The ground is not drawn: shows rocks and all else in it.",
+                                     "Der Boden wird nicht gezeichnet: zeigt Steine und alles andere darin."));
     }
     ImGui::Separator();
     if (ImGui::Button(tr("Remove felled trees", "Gef\xc3\xa4" "llte B\xc3\xa4" "ume entfernen"))) g_clear_wood = 1;
