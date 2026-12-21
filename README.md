@@ -18,9 +18,12 @@ they cannot do yet.
 - **Code mods:** a `.dylib` per mod, `mods/<name>/<name>.dylib`, with an API to hook the game's code, run on
   each game step and draw with the game's own Dear ImGui: [include/macloader.h](include/macloader.h).
 - **Example mod, the shovel** ([examples/shovel](examples/shovel)): on foot, press **9** to take it up (slot 9
-  on the tool belt), then **left click** where you aim: the first click digs a small heap of soil (about
-  0.06 m³), the next lays it down there. Press 1 to 8 to put it away. Its key can be changed in the game's
-  controls settings, in the header next to "Shown".
+  on the tool belt), then **hold the left button** where you aim: soil vanishes, 1 m a second, down to the
+  first rock layer (rock, quartz, concrete, asphalt and ice stay, so do rocks lying in the ground). **Hold the
+  right button** to lay soil. The **mouse wheel** sizes the disc (0.2 to 4 m); the circle in the middle of the
+  screen grows with it. Press 1 to 8 to put it away. Its key can be changed in the game's controls settings, in
+  the header next to "Shown". **Hide the ground** in the Mac Mod Loader window (**0**) stops the game drawing
+  the ground, so you see what lies in it.
 - **Example mod, Dozer XL** ([examples/dozer_xl](examples/dozer_xl)): the game's crawler dozer 1.5 times as
   big and much stronger, as an extra machine in the station, with the dozer's speed ranges, blade functions,
   Float and Hold grade. It is an official (format 2) mod item: at each start the loader writes it into the
