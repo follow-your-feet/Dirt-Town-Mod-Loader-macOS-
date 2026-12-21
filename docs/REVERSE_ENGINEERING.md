@@ -50,10 +50,10 @@ along the call graph: 13447 of 17533) and votes the old immediates to new ones o
   capacity}: the machines, the machine lists of a kind, carried tools, grains, rocks, materials, trees, toppled trees,
   grade sticks, menu entries. `ml_vec_n` / `ml_vec_set` (macloader.h) read and write either.
 - The site: below ~0x5800 -0x60 (materials `0x2f78`, physics `0x47c0`, grains `0x4d10`), the map fields -0x58 (map
-  `0x3708`, cell `0x37a4`, pages `0x3970`), the middle +0x2e0 (wood `0xfe88`: trees `0xffc0`, crowns `0x100d0`,
+  `0x3708`, cell `0x37a4`, pages `0x3970`), the aim +0x20 (`0x9e0`), the middle +0x2e0 (wood `0xfe88`: trees `0xffc0`, crowns `0x100d0`,
   toppled `0x10170`; rocks `0x11040`; haulers `0x11230`, excavators `0x11248`, loaders `0x11100`, dozers `0x11218`,
   carried `0x11110`; machines `0x14760`, controlled `0x14b24`, input records `0x14928`), peer `0x162fc`, resting
-  `0x23c70`; grade sticks `0x1508`, colours `0x128c`. Unchanged: the aim `0x9c0`, the view `0xed80` below the site.
+  `0x23c70`; grade sticks `0x1508`, colours `0x128c`. Unchanged: the view `0xed80` below the site.
 - Machines +0x20 (carrier `0x1050`, payload `0x140c`, steering `0x1840`, settings `0x11b8`, excavator joints
   `0x1864`, lip `0x1b80`, tool class `0x1060`); mode `0xcd4`, grade hold `0x5e4` and the breaker class unchanged;
   the drone rig's records `0x1d80`.
@@ -217,7 +217,7 @@ frees the pointer, and `ml_free_mouse` does the same: it sets `PlatformImeData.W
 
 ## The aim
 
-`site + 0x9a0`: `double x, y, z`, the ground point the player aims at (where the spray can sprays). Found by
+`site + 0x9a0` (`0x9c0` in 35805539, `0x9e0` in CF5E3BC2): `double x, y, z`, the ground point the player aims at (where the spray can sprays). Found by
 looking for triples near the walker at ground height (`dev near`).
 
 ## The shovel

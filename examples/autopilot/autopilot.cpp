@@ -208,7 +208,7 @@ static uintptr_t g_site;
 
 // What the frame shows, taken in the site's step: the frame never touches the game's objects, which may be gone by
 // then (leaving a site frees its machines before the next frame).
-#define AIM ML_GAME_VALUE(0x9a0, 0x9a0, 0x9c0, 0x9c0)   // site: double x, y, z, the ground point the player aims at (docs, "The aim")
+#define AIM ML_GAME_VALUE(0x9a0, 0x9a0, 0x9c0, 0x9e0)   // site: double x, y, z, the ground point the player aims at (docs, "The aim")
 #define AIM_MAX 12.0f   // m: an aim further from the player is stale; the stick goes 2 m ahead of them then
 struct Mach { uintptr_t m; char kind[16]; int type; };   // m only compared, never read, in the frame; type: M_HAULER ...
 static Mach g_mach[256];
