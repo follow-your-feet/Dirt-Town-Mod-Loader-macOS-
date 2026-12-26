@@ -39,6 +39,11 @@ typedef struct {
     size_t n, cap;
 } Index;
 
+static void clear_index(Index *ix) {
+    for (size_t i = 0; i < ix->n; i++) { free(ix->e[i].name); free(ix->e[i].src); }
+    free(ix->e);
+}
+
 static Entry *find(Index *ix, const char *rel) {
     for (size_t i = 0; i < ix->n; i++)
         if (strcasecmp(ix->e[i].name, rel) == 0) return &ix->e[i];
@@ -87,12 +92,11 @@ static int read_index(FILE *f, Index *ix, uint64_t *index_off) {
 static int by_name(const FTSENT **a, const FTSENT **b) { return strcmp((*a)->fts_name, (*b)->fts_name); }
 
 // Collects every file under <mods>/<mod>/override/. Later mods (by name) win, like the Windows loader.
-static int collect(const char *mods, Index *ix, char *stamp, size_t stamp_n) {
+static int collect(const char *mods, Index *ix, FILE *stamp) {
     char *roots[] = {(char *)mods, NULL};
     FTS *fts = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR, by_name);
     if (!fts) return 0;
     int found = 0;
-    size_t sl = strlen(stamp);
     FTSENT *ent;
     while ((ent = fts_read(fts))) {
         if (ent->fts_info != FTS_F) continue;
@@ -111,8 +115,8 @@ static int collect(const char *mods, Index *ix, char *stamp, size_t stamp_n) {
         free(e->src);
         e->src = strdup(ent->fts_path);
         found++;
-        sl += (size_t)snprintf(stamp + sl, sl < stamp_n ? stamp_n - sl : 0, "%s %lld %ld\n", ent->fts_path,
-                               (long long)ent->fts_statp->st_size, (long)ent->fts_statp->st_mtimespec.tv_sec);
+        fprintf(stamp, "%s %lld %ld.%09ld\n", ent->fts_path, (long long)ent->fts_statp->st_size,
+                (long)ent->fts_statp->st_mtimespec.tv_sec, ent->fts_statp->st_mtimespec.tv_nsec);
     }
     fts_close(fts);
     return found;
@@ -162,8 +166,7 @@ void *ml_pack_read(const char *name, size_t *n) {
     }
     free(b);
     fclose(f);
-    for (size_t i = 0; i < ix.n; i++) free(ix.e[i].name);   // ponytail: reads the index per call, fine for a few dozen files
-    free(ix.e);
+    clear_index(&ix);
     if (!raw) ml_log("data.pack has no readable %s", name);
     return raw;
 }
@@ -172,9 +175,6 @@ int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, cha
     snprintf(g_game_pack, sizeof g_game_pack, "%s", pack);
     struct stat ps;
     if (stat(pack, &ps)) return -1;
-    char stamp[65536];
-    int sl = snprintf(stamp, sizeof stamp, "%s %lld %ld\n", pack, (long long)ps.st_size, (long)ps.st_mtimespec.tv_sec);
-
     FILE *f = fopen(pack, "rb");
     if (!f) return -1;
     Index ix = {0};
@@ -183,8 +183,21 @@ int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, cha
     fclose(f);
     if (bad) { ml_log("cannot read %s's index: overrides off", pack); return -1; }
 
-    int found = collect(mods, &ix, stamp + sl, sizeof stamp - (size_t)sl);
-    if (!found) return 0;
+    // An imported ZIP may have thousands of entries. Grow the cache key
+    // with the file list. Native Mac overrides take precedence.
+    char *stamp = NULL;
+    size_t stamp_n = 0;
+    FILE *keys = open_memstream(&stamp, &stamp_n);
+    if (!keys) { clear_index(&ix); return -1; }
+    fprintf(keys, "%s %lld %ld.%09ld\n", pack, (long long)ps.st_size,
+            (long)ps.st_mtimespec.tv_sec, ps.st_mtimespec.tv_nsec);
+    const char *windows = getenv("DT_WINDOWS_DATA");
+    int found = windows && *windows ? collect(windows, &ix, keys) : 0;
+    found += collect(mods, &ix, keys);
+    int failed = ferror(keys);
+    int result = -1;
+    if (fclose(keys) || failed) goto done;
+    if (!found) { result = 0; goto done; }
 
     char copy[1024], stamp_path[1024];
     snprintf(copy, sizeof copy, "%s/data.pack", cache_dir);
@@ -193,19 +206,23 @@ int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, cha
 
     size_t old_n = 0;
     char *old = slurp(stamp_path, &old_n);
-    int same = old && old_n == strlen(stamp) && memcmp(old, stamp, old_n) == 0;
+    int same = old && old_n == stamp_n && memcmp(old, stamp, old_n) == 0;
     free(old);
-    if (same && access(copy, R_OK) == 0) { ml_log("overrides unchanged, using %s", copy); return found; }
+    if (same && access(copy, R_OK) == 0) {
+        ml_log("overrides unchanged, using %s", copy);
+        result = found;
+        goto done;
+    }
 
     mkdir(cache_dir, 0755);
     unlink(copy);
     unlink(stamp_path);
     if (copyfile(pack, copy, NULL, COPYFILE_CLONE | COPYFILE_DATA)) {
         ml_log("cannot copy data.pack (%s): overrides off", strerror(errno));
-        return -1;
+        goto done;
     }
     FILE *w = fopen(copy, "r+b");
-    if (!w) return -1;
+    if (!w) goto done;
     // New data goes where the old index was: everything after it is unused.
     uint64_t end = index_off;
     for (size_t i = 0; i < ix.n; i++) {
@@ -214,7 +231,7 @@ int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, cha
         size_t n;
         char *b = slurp(e->src, &n);
         if (!b) { ml_log("cannot read %s, the game's copy stays", e->src); continue; }
-        if (write_at(w, end, b, n)) { free(b); fclose(w); ml_log("write failed: overrides off"); unlink(copy); return -1; }
+        if (write_at(w, end, b, n)) { free(b); fclose(w); ml_log("write failed: overrides off"); unlink(copy); goto done; }
         free(b);
         e->packed = 0; e->off = end; e->raw = e->stored = n;
         end += n;
@@ -242,9 +259,13 @@ int ml_build_pack(const char *pack, const char *mods, const char *cache_dir, cha
     err |= write_at(w, 4, h, 20);
     err |= ftruncate(fileno(w), (off_t)(new_index + new_len));
     err |= fclose(w);
-    if (err) { ml_log("write failed: overrides off"); unlink(copy); return -1; }
+    if (err) { ml_log("write failed: overrides off"); unlink(copy); goto done; }
     FILE *s = fopen(stamp_path, "wb");
-    if (s) { fwrite(stamp, 1, strlen(stamp), s); fclose(s); }
+    if (s) { fwrite(stamp, 1, stamp_n, s); fclose(s); }
     ml_log("built %s with %d override file(s)", copy, found);
-    return found;
+    result = found;
+done:
+    free(stamp);
+    clear_index(&ix);
+    return result;
 }

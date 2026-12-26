@@ -13,6 +13,9 @@ they cannot do yet.
 
 ## What it does
 
+- **[Windows loader data mods](docs/WINDOWS_DATA.md)** (optional, Python 3.11+). Put folders or ZIPs in
+  `macloader/windows_mods/` for file overrides, text edits, dependency order and settings defaults.
+  Native Windows plugins cannot run on macOS.
 - **Data overrides:** replace or add any file of the game's data (`data.pack`): settings, texts, machine
   files, sounds. Put the file in `mods/<your_mod>/override/<path in the game data>`.
 - **Code mods:** a `.dylib` per mod, `mods/<name>/<name>.dylib`, with an API to hook the game's code, run on

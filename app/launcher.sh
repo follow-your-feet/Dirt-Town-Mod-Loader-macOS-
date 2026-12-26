@@ -44,6 +44,8 @@ if ! pgrep -xq steam_osx; then
     sleep 8
 fi
 
+tools="$res"
+. "$tools/windows_data.sh"
 cd "$game"
 export SteamAppId=5275590 SteamGameId=5275590 DYLD_INSERT_LIBRARIES="$root/libdtmodloader.dylib"
 export DT_MODLOADER_APP="${0:A:h:h:h}"   # the loader starts the game again through the app
